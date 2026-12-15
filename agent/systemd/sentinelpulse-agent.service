@@ -1,0 +1,20 @@
+[Unit]
+Description=SentinelPulse Server Health & Security Telemetry Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /opt/sentinelpulse/sentinelpulse-agent.py --config /etc/sentinelpulse/agent.json
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryMax=30M
+CPUQuota=5%
+ProtectHome=true
+NoNewPrivileges=false
+
+[Install]
+WantedBy=multi-user.target

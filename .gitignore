@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+*.sqlite
+__pycache__/
+*.pyc
+node_modules/
+vendor/
+.next/

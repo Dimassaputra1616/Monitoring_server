@@ -1,0 +1,520 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AlertLog;
+use App\Models\AlertRule;
+use App\Models\MetricLog;
+use App\Models\SecurityEvent;
+use App\Models\Server;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class SentinelPulseApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_dashboard_login_and_server_provisioning_generates_hashed_key_and_installer(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'ops@sentinelpulse.local',
+            'role' => User::ROLE_ADMIN,
+            'password' => 'SecretPass123!',
+        ]);
+
+        $loginResp = $this->postJson('/api/v1/auth/login', [
+            'email' => 'ops@sentinelpulse.local',
+            'password' => 'SecretPass123!',
+        ]);
+
+        $loginResp->assertOk()
+            ->assertJsonStructure(['token', 'user' => ['id', 'name', 'email']]);
+
+        $token = $loginResp->json('token');
+
+        $createResp = $this->withToken($token)->postJson('/api/v1/servers', [
+            'name' => 'prod-web-01',
+            'hostname' => 'web-01.internal',
+            'ip_address' => '203.0.113.10',
+            'monitored_services' => ['ssh', 'nginx', 'postgresql'],
+            'allowed_ports' => [22, 80, 443],
+        ]);
+
+        $createResp->assertCreated()
+            ->assertJsonPath('data.name', 'prod-web-01')
+            ->assertJsonStructure([
+                'data' => ['id', 'name', 'status', 'api_key_prefix'],
+                'provisioning' => ['api_key', 'install_command'],
+            ]);
+
+        $plainKey = (string) $createResp->json('provisioning.api_key');
+        $serverId = (string) $createResp->json('data.id');
+
+        $server = Server::query()->findOrFail($serverId);
+        $this->assertNotEquals($plainKey, $server->api_key_hash);
+        $this->assertEquals(hash('sha256', $plainKey), $server->api_key_hash);
+        $this->assertStringContainsString('/api/v1/agent/install.sh', (string) $createResp->json('provisioning.install_command'));
+    }
+
+    public function test_agent_ingestion_stores_metrics_detects_security_events_and_triggers_webhook_with_cooldown(): void
+    {
+        Http::fake([
+            'https://hooks.example.test/*' => Http::response(['received' => true], 200),
+        ]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'prod-sec-01',
+            'ip_address' => '198.51.100.25',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'offline',
+            'monitored_services' => ['ssh', 'nginx', 'postgresql', 'docker'],
+            'allowed_ports' => [22, 80, 443],
+            'watched_files' => ['/etc/passwd', '/etc/ssh/sshd_config'],
+        ]);
+
+        AlertRule::query()->create([
+            'name' => 'SSH Brute-Force Alert',
+            'metric_type' => 'ssh_bruteforce',
+            'operator' => '>',
+            'threshold' => 15,
+            'duration_minutes' => 1,
+            'severity' => 'high',
+            'channel_type' => 'n8n',
+            'webhook_url' => 'https://hooks.example.test/n8n',
+            'cooldown_minutes' => 15,
+            'is_active' => true,
+        ]);
+
+        $payload = [
+            'timestamp' => '2026-12-14T13:50:00+07:00',
+            'metrics' => [
+                'cpu_usage' => 24.5,
+                'ram_usage' => 61.2,
+                'disk_usage' => 48.0,
+                'load_average' => '0.42, 0.38, 0.31',
+                'services' => [
+                    'ssh' => 'active',
+                    'nginx' => 'active',
+                    'postgresql' => 'active',
+                    'docker' => 'active',
+                ],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 18,
+                'top_attacker_ips' => ['185.220.101.4', '45.155.205.91'],
+                'fail2ban_banned_count' => 12,
+                'open_ports' => [22, 80, 443, 9001],
+                'modified_files' => ['/etc/passwd'],
+            ],
+        ];
+
+        $resp = $this->withToken($keyPair['plain'])
+            ->postJson('/api/v1/agent/ingest', $payload);
+
+        $resp->assertOk()
+            ->assertExactJson([
+                'status' => 'ok',
+                'alerts_triggered' => 1,
+            ]);
+
+        $this->assertDatabaseCount('metric_logs', 1);
+        $this->assertDatabaseHas('security_events', [
+            'server_id' => $server->id,
+            'event_type' => 'ssh_bruteforce',
+            'source_ip' => '185.220.101.4',
+        ]);
+        $this->assertDatabaseHas('security_events', [
+            'server_id' => $server->id,
+            'event_type' => 'new_open_port',
+        ]);
+        $this->assertDatabaseHas('security_events', [
+            'server_id' => $server->id,
+            'event_type' => 'file_modified',
+            'severity' => 'critical',
+        ]);
+        $this->assertDatabaseCount('alert_logs', 1);
+
+        // Second ingest immediately should respect 15m cooldown (alerts_triggered = 0)
+        $secondResp = $this->withToken($keyPair['plain'])
+            ->postJson('/api/v1/agent/ingest', $payload);
+
+        $secondResp->assertOk()
+            ->assertExactJson([
+                'status' => 'ok',
+                'alerts_triggered' => 0,
+            ]);
+    }
+
+    public function test_sustained_cpu_alert_requires_three_consecutive_breaches(): void
+    {
+        Http::fake([
+            'https://hooks.example.test/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $keyPair = Server::generateApiKeyPair();
+        Server::query()->create([
+            'name' => 'prod-cpu-node',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        AlertRule::query()->create([
+            'name' => 'CPU > 85% for 3m',
+            'metric_type' => 'cpu_usage',
+            'operator' => '>',
+            'threshold' => 85,
+            'duration_minutes' => 3,
+            'severity' => 'high',
+            'channel_type' => 'webhook',
+            'webhook_url' => 'https://hooks.example.test/cpu',
+            'cooldown_minutes' => 15,
+            'is_active' => true,
+        ]);
+
+        $makePayload = fn (float $cpu) => [
+            'metrics' => [
+                'cpu_usage' => $cpu,
+                'ram_usage' => 45.0,
+                'disk_usage' => 30.0,
+                'load_average' => '2.50, 2.10, 1.80',
+                'services' => ['ssh' => 'active'],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 0,
+                'top_attacker_ips' => [],
+                'fail2ban_banned_count' => 0,
+                'open_ports' => [22],
+                'modified_files' => [],
+            ],
+        ];
+
+        $this->withToken($keyPair['plain'])->postJson('/api/v1/agent/ingest', $makePayload(91.0))
+            ->assertJsonPath('alerts_triggered', 0);
+        $this->withToken($keyPair['plain'])->postJson('/api/v1/agent/ingest', $makePayload(89.5))
+            ->assertJsonPath('alerts_triggered', 0);
+        $this->withToken($keyPair['plain'])->postJson('/api/v1/agent/ingest', $makePayload(93.2))
+            ->assertJsonPath('alerts_triggered', 1);
+    }
+
+    public function test_agent_ingest_enforces_five_requests_per_minute_rate_limit(): void
+    {
+        $keyPair = Server::generateApiKeyPair();
+        Server::query()->create([
+            'name' => 'rate-limited-node',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        $payload = [
+            'metrics' => [
+                'cpu_usage' => 12.0,
+                'ram_usage' => 30.0,
+                'disk_usage' => 25.0,
+                'load_average' => '0.10, 0.10, 0.10',
+                'services' => ['ssh' => 'active'],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 0,
+                'top_attacker_ips' => [],
+                'fail2ban_banned_count' => 0,
+                'open_ports' => [22],
+                'modified_files' => [],
+            ],
+        ];
+
+        for ($i = 0; $i < 5; $i++) {
+            $this->withToken($keyPair['plain'])->postJson('/api/v1/agent/ingest', $payload)->assertOk();
+        }
+
+        $this->withToken($keyPair['plain'])->postJson('/api/v1/agent/ingest', $payload)->assertStatus(429);
+    }
+
+    public function test_heartbeat_monitor_and_metric_pruning_commands_work(): void
+    {
+        Http::fake([
+            'https://hooks.example.test/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'stale-server-01',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'last_seen_at' => now()->subMinutes(6),
+        ]);
+
+        AlertRule::query()->create([
+            'name' => 'Offline > 3m',
+            'metric_type' => 'server_offline',
+            'operator' => '>',
+            'threshold' => 3,
+            'duration_minutes' => 1,
+            'severity' => 'critical',
+            'channel_type' => 'webhook',
+            'webhook_url' => 'https://hooks.example.test/offline',
+            'cooldown_minutes' => 15,
+            'is_active' => true,
+        ]);
+
+        MetricLog::query()->create([
+            'server_id' => $server->id,
+            'cpu_usage' => 10,
+            'ram_usage' => 20,
+            'disk_usage' => 30,
+            'load_average' => '0.10, 0.10, 0.10',
+            'services_status' => ['ssh' => 'active'],
+            'created_at' => now()->subDays(35),
+        ]);
+        MetricLog::query()->create([
+            'server_id' => $server->id,
+            'cpu_usage' => 15,
+            'ram_usage' => 25,
+            'disk_usage' => 30,
+            'load_average' => '0.15, 0.10, 0.10',
+            'services_status' => ['ssh' => 'active'],
+            'created_at' => now()->subDays(2),
+        ]);
+
+        $this->artisan('sentinelpulse:check-heartbeats')->assertSuccessful();
+
+        $this->assertEquals('offline', $server->fresh()->status);
+        $this->assertDatabaseHas('security_events', [
+            'server_id' => $server->id,
+            'event_type' => 'server_offline',
+        ]);
+        $this->assertEquals(1, AlertLog::query()->count());
+
+        $this->artisan('sentinelpulse:prune-metrics')->assertSuccessful();
+        $this->assertEquals(1, MetricLog::query()->count());
+    }
+
+    public function test_dashboard_summary_metrics_and_security_event_resolution(): void
+    {
+        $this->seed();
+
+        $user = User::query()->where('email', 'admin@sentinelpulse.local')->firstOrFail();
+
+        $summary = $this->actingAs($user, 'sanctum')->getJson('/api/v1/dashboard/summary');
+        $summary->assertOk()
+            ->assertJsonPath('fleet.total', 4)
+            ->assertJsonStructure([
+                'fleet' => ['total', 'online', 'warning', 'critical', 'offline'],
+                'health_averages' => ['cpu_usage', 'ram_usage', 'disk_usage'],
+                'security' => ['incidents_24h', 'unresolved_total', 'active_banned_ips'],
+                'servers',
+                'active_incidents',
+            ]);
+
+        $server = Server::query()->firstOrFail();
+        $metrics = $this->actingAs($user, 'sanctum')
+            ->getJson("/api/v1/servers/{$server->id}/metrics?range=24h");
+        $metrics->assertOk()
+            ->assertJsonPath('range', '24h')
+            ->assertJsonStructure(['summary', 'series']);
+
+        $event = SecurityEvent::query()->where('is_resolved', false)->firstOrFail();
+        $resolve = $this->actingAs($user, 'sanctum')
+            ->patchJson("/api/v1/security-events/{$event->id}/resolve");
+        $resolve->assertOk()
+            ->assertJsonPath('data.is_resolved', true);
+    }
+
+    public function test_network_monitoring_ingestion_targets_and_http_probe(): void
+    {
+        Http::fake([
+            'https://probe.example.test/*' => Http::response(['status' => 'healthy'], 200),
+        ]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'net-edge-01',
+            'ip_address' => '203.0.113.50',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        $this->withToken($keyPair['plain'])
+            ->postJson('/api/v1/agent/ingest', [
+                'metrics' => [
+                    'cpu_usage' => 18.0,
+                    'ram_usage' => 42.0,
+                    'disk_usage' => 30.0,
+                    'load_average' => '0.20, 0.18, 0.15',
+                    'services' => ['ssh' => 'active'],
+                ],
+                'network' => [
+                    'rx_kbps' => 1450.5,
+                    'tx_kbps' => 820.25,
+                    'errors' => 0,
+                    'tcp_established' => 42,
+                    'tcp_time_wait' => 7,
+                    'interfaces' => [
+                        ['name' => 'eth0', 'rx_kbps' => 1450.5, 'tx_kbps' => 820.25, 'errors' => 0],
+                    ],
+                ],
+                'security' => [
+                    'failed_ssh_last_min' => 0,
+                    'top_attacker_ips' => [],
+                    'fail2ban_banned_count' => 0,
+                    'open_ports' => [22],
+                    'modified_files' => [],
+                ],
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseHas('metric_logs', [
+            'server_id' => $server->id,
+            'tcp_established' => 42,
+            'tcp_time_wait' => 7,
+        ]);
+
+        $user = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $createTarget = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/network/targets', [
+                'name' => 'Edge Health Check',
+                'probe_type' => 'http',
+                'target_host' => 'https://probe.example.test/health',
+                'latency_threshold_ms' => 500,
+                'run_initial_probe' => true,
+            ]);
+
+        $createTarget->assertCreated()
+            ->assertJsonPath('data.status', 'up')
+            ->assertJsonPath('data.last_status_code', 200);
+
+        $targetId = (string) $createTarget->json('data.id');
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/v1/network/overview')
+            ->assertOk()
+            ->assertJsonPath('summary.targets_up', 1)
+            ->assertJsonPath('summary.tcp_established', 42);
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson("/api/v1/network/targets/{$targetId}/logs?range=24h")
+            ->assertOk()
+            ->assertJsonPath('summary.uptime_pct', 100);
+    }
+
+    public function test_change_password_and_totp_two_factor_authentication_flow(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'secops@sentinelpulse.local',
+            'password' => 'OldPassword123!',
+        ]);
+
+        // 1. Change password
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/auth/password', [
+                'current_password' => 'OldPassword123!',
+                'new_password' => 'NewStrongPass456!',
+                'new_password_confirmation' => 'NewStrongPass456!',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', 'password_updated');
+
+        // 2. Setup and confirm 2FA
+        $setup = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/auth/2fa/setup')
+            ->assertOk()
+            ->assertJsonStructure(['secret', 'otpauth_uri']);
+
+        $secret = (string) $setup->json('secret');
+        $totp = app(\App\Services\TotpService::class);
+        $validCode = $totp->calculateCode($secret, (int) floor(time() / 30));
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/auth/2fa/confirm', ['code' => $validCode])
+            ->assertOk()
+            ->assertJsonPath('user.two_factor_enabled', true);
+
+        // 3. Login without TOTP code prompts requires_2fa
+        $this->postJson('/api/v1/auth/login', [
+            'email' => 'secops@sentinelpulse.local',
+            'password' => 'NewStrongPass456!',
+        ])->assertOk()->assertJsonPath('requires_2fa', true);
+
+        // 4. Login with valid TOTP code issues Sanctum token
+        $this->postJson('/api/v1/auth/login', [
+            'email' => 'secops@sentinelpulse.local',
+            'password' => 'NewStrongPass456!',
+            'totp_code' => $validCode,
+        ])->assertOk()->assertJsonStructure(['token', 'user']);
+
+        // 5. Disable 2FA
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/auth/2fa/disable', ['password' => 'NewStrongPass456!'])
+            ->assertOk()
+            ->assertJsonPath('user.two_factor_enabled', false);
+    }
+
+    public function test_rbac_enforces_admin_operator_and_viewer_permissions(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+        $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
+
+        // Viewer can read dashboard & servers
+        $this->actingAs($viewer, 'sanctum')->getJson('/api/v1/dashboard/summary')->assertOk();
+        $this->actingAs($viewer, 'sanctum')->getJson('/api/v1/servers')->assertOk();
+
+        // Viewer is forbidden from creating/mutating servers or managing users
+        $this->actingAs($viewer, 'sanctum')
+            ->postJson('/api/v1/servers', ['name' => 'blocked-node'])
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'FORBIDDEN');
+
+        $this->actingAs($viewer, 'sanctum')->getJson('/api/v1/users')->assertStatus(403);
+
+        // Operator can create servers, but cannot manage users
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/servers', ['name' => 'operator-node'])
+            ->assertCreated();
+
+        $this->actingAs($operator, 'sanctum')->getJson('/api/v1/users')->assertStatus(403);
+
+        // Admin can manage users
+        $created = $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/v1/users', [
+                'name' => 'NOC Viewer',
+                'email' => 'noc@sentinelpulse.local',
+                'role' => User::ROLE_VIEWER,
+                'password' => 'ViewerPass123!',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.role', 'viewer');
+
+        $newUserId = $created->json('data.id');
+
+        $this->actingAs($admin, 'sanctum')
+            ->patchJson("/api/v1/users/{$newUserId}", ['role' => User::ROLE_OPERATOR])
+            ->assertOk()
+            ->assertJsonPath('data.role', 'operator');
+
+        $this->actingAs($admin, 'sanctum')
+            ->deleteJson("/api/v1/users/{$newUserId}")
+            ->assertOk();
+
+        // Audit logs recorded user lifecycle and are restricted to admin
+        $this->actingAs($operator, 'sanctum')->getJson('/api/v1/activity-logs')->assertStatus(403);
+        $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/v1/activity-logs')
+            ->assertOk()
+            ->assertJsonPath('pagination.totalItems', 4);
+    }
+}

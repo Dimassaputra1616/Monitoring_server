@@ -1,0 +1,102 @@
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import importlib.util
+import tempfile
+import unittest
+
+AGENT_PATH = Path(__file__).resolve().parents[1] / "sentinelpulse-agent.py"
+spec = importlib.util.spec_from_file_location("sentinelpulse_agent", AGENT_PATH)
+assert spec and spec.loader
+agent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agent)
+
+
+class SentinelPulseAgentTest(unittest.TestCase):
+    def test_parse_meminfo_uses_memavailable(self) -> None:
+        sample = """
+MemTotal:       16384000 kB
+MemFree:         2048000 kB
+MemAvailable:    6553600 kB
+Buffers:          512000 kB
+Cached:          3000000 kB
+SwapTotal:       4096000 kB
+SwapFree:        3072000 kB
+"""
+        result = agent.parse_meminfo(sample)
+        self.assertEqual(result["ram_usage"], 60.0)
+        self.assertEqual(result["swap_usage"], 25.0)
+        self.assertEqual(result["ram_total_mb"], 16000.0)
+
+    def test_parse_ssh_failures_counts_recent_attempts_and_ranks_ips(self) -> None:
+        now = datetime(2026, 12, 14, 13, 50, 30, tzinfo=timezone.utc)
+        lines = [
+            "2026-12-14T13:50:05+00:00 prod-01 sshd[101]: Failed password for invalid user admin from 185.220.101.4 port 55212 ssh2",
+            "2026-12-14T13:50:12+00:00 prod-01 sshd[102]: Failed password for root from 185.220.101.4 port 55213 ssh2",
+            "2026-12-14T13:50:19+00:00 prod-01 sshd[103]: Invalid user deploy from 45.155.205.91 port 41002",
+            "2026-12-14T13:45:00+00:00 prod-01 sshd[090]: Failed password for root from 198.51.100.9 port 33210 ssh2",
+        ]
+        res = agent.parse_ssh_failures(lines, now=now, window_seconds=60)
+        self.assertEqual(res["failed_ssh_last_min"], 3)
+        self.assertEqual(res["top_attacker_ips"], ["185.220.101.4", "45.155.205.91"])
+        self.assertIn("admin", res["attempted_usernames"])
+        self.assertIn("root", res["attempted_usernames"])
+
+    def test_parse_ss_listening_ports_filters_loopback_and_sorts(self) -> None:
+        sample = """
+Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+udp   UNCONN 0      0      127.0.0.53%lo:53    0.0.0.0:*
+tcp   LISTEN 0      4096   0.0.0.0:22          0.0.0.0:*
+tcp   LISTEN 0      511    0.0.0.0:443         0.0.0.0:*
+tcp   LISTEN 0      511    [::]:80             [::]:*
+tcp   LISTEN 0      128    127.0.0.1:5432      0.0.0.0:*
+"""
+        ports = agent.parse_ss_listening_ports(sample)
+        self.assertEqual(ports, [22, 80, 443])
+
+    def test_file_integrity_monitoring_detects_sha256_modification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            target = tmp_path / "sshd_config"
+            state_dir = tmp_path / "state"
+            target.write_text("PermitRootLogin no\n", encoding="utf-8")
+
+            first = agent.check_file_integrity([str(target)], str(state_dir), init_baseline=True)
+            self.assertEqual(first["modified_files"], [])
+
+            second = agent.check_file_integrity([str(target)], str(state_dir), init_baseline=False)
+            self.assertEqual(second["modified_files"], [])
+
+            target.write_text("PermitRootLogin yes\n", encoding="utf-8")
+            third = agent.check_file_integrity([str(target)], str(state_dir), init_baseline=False)
+            self.assertEqual(third["modified_files"], [str(target)])
+
+    def test_parse_proc_net_dev_and_tcp_states(self) -> None:
+        net_dev_sample = """Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 12000   100    0    0    0     0          0         0    12000   100    0    0    0     0       0          0
+  eth0: 500000  400    1    2    0     0          0         0   250000   200    0    1    0     0       0          0
+"""
+        parsed = agent.parse_proc_net_dev(net_dev_sample)
+        self.assertNotIn("lo", parsed)
+        self.assertIn("eth0", parsed)
+        self.assertEqual(parsed["eth0"]["rx_bytes"], 500000)
+        self.assertEqual(parsed["eth0"]["rx_errors"], 1)
+        self.assertEqual(parsed["eth0"]["tx_dropped"], 1)
+
+        ss_sample = """State      Recv-Q Send-Q Local Address:Port  Peer Address:Port
+LISTEN     0      128    0.0.0.0:22          0.0.0.0:*
+ESTAB      0      0      10.0.0.5:22         10.0.0.1:55122
+ESTAB      0      0      10.0.0.5:443        198.51.100.2:41234
+TIME-WAIT  0      0      10.0.0.5:443        198.51.100.9:52110
+SYN-RECV   0      0      10.0.0.5:443        185.220.101.4:33211
+"""
+        tcp = agent.parse_ss_tcp_states(ss_sample)
+        self.assertEqual(tcp["established"], 2)
+        self.assertEqual(tcp["time_wait"], 1)
+        self.assertEqual(tcp["syn_recv"], 1)
+        self.assertEqual(tcp["listen"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
