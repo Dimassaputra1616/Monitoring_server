@@ -18,7 +18,12 @@ class DashboardController extends Controller
                 'securityEvents as unresolved_events_count' => fn ($q) => $q->where('is_resolved', false),
             ])
             ->orderBy('name')
-            ->get();
+            ->get()
+            ->each(fn (Server $s) => $s->makeHidden([
+                'baseline_file_hashes',
+                'latest_containers',
+                'latest_processes',
+            ]));
 
         $counts = [
             'total' => $servers->count(),
@@ -49,19 +54,19 @@ class DashboardController extends Controller
         );
 
         $since24h = now()->subHours(24);
-        $events24hQuery = SecurityEvent::query()->where('created_at', '>=', $since24h);
+        $eventStats = SecurityEvent::query()
+            ->toBase()
+            ->selectRaw('SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS incidents_24h', [$since24h])
+            ->selectRaw('SUM(CASE WHEN NOT is_resolved THEN 1 ELSE 0 END) AS unresolved_total')
+            ->selectRaw("SUM(CASE WHEN NOT is_resolved AND severity = 'critical' THEN 1 ELSE 0 END) AS critical_unresolved")
+            ->selectRaw("SUM(CASE WHEN NOT is_resolved AND severity = 'high' THEN 1 ELSE 0 END) AS high_unresolved")
+            ->first();
 
         $securitySummary = [
-            'incidents_24h' => (clone $events24hQuery)->count(),
-            'unresolved_total' => SecurityEvent::query()->where('is_resolved', false)->count(),
-            'critical_unresolved' => SecurityEvent::query()
-                ->where('is_resolved', false)
-                ->where('severity', 'critical')
-                ->count(),
-            'high_unresolved' => SecurityEvent::query()
-                ->where('is_resolved', false)
-                ->where('severity', 'high')
-                ->count(),
+            'incidents_24h' => (int) ($eventStats->incidents_24h ?? 0),
+            'unresolved_total' => (int) ($eventStats->unresolved_total ?? 0),
+            'critical_unresolved' => (int) ($eventStats->critical_unresolved ?? 0),
+            'high_unresolved' => (int) ($eventStats->high_unresolved ?? 0),
             'active_banned_ips' => $totalBannedIps,
             'failed_ssh_per_min' => $failedSshLastMinFleet,
         ];

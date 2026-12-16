@@ -6,6 +6,7 @@ RUN apk add --no-cache \
     icu-dev \
     libpq-dev \
     libzip-dev \
+    net-snmp-tools \
     oniguruma-dev \
     unzip \
     && docker-php-ext-install \
@@ -15,7 +16,17 @@ RUN apk add --no-cache \
     pcntl \
     pdo_pgsql \
     pgsql \
-    zip
+    zip \
+    && { \
+        echo 'opcache.enable=1'; \
+        echo 'opcache.enable_cli=1'; \
+        echo 'opcache.memory_consumption=128'; \
+        echo 'opcache.interned_strings_buffer=16'; \
+        echo 'opcache.max_accelerated_files=10000'; \
+        echo 'opcache.validate_timestamps=0'; \
+        echo 'opcache.jit=tracing'; \
+        echo 'opcache.jit_buffer_size=64M'; \
+    } > /usr/local/etc/php/conf.d/opcache-cli.ini
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 

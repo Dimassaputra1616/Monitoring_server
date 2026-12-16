@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { formatShortTimestamp } from "@/lib/format";
 import type { MetricSeriesPoint } from "@/lib/types";
 
@@ -31,6 +31,92 @@ export function TelemetryChart({
 }: TelemetryChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
+  const width = 780;
+  const height = 248;
+  const padLeft = 48;
+  const padRight = 16;
+  const padTop = 18;
+  const padBottom = 30;
+  const innerW = width - padLeft - padRight;
+  const innerH = height - padTop - padBottom;
+  const baselineY = padTop + innerH;
+
+  const chartGeometry = useMemo(() => {
+    if (series.length === 0) {
+      return {
+        maxTraffic: 100,
+        primaryPoints: [] as Array<{ x: number; y: number }>,
+        secondaryPoints: [] as Array<{ x: number; y: number }>,
+        tertiaryPoints: [] as Array<{ x: number; y: number }>,
+        primaryPath: "",
+        secondaryPath: "",
+        tertiaryPath: "",
+        primaryArea: "",
+        yTicks: [0, 25, 50, 75, 85, 100],
+        getX: (_idx: number) => padLeft + innerW / 2,
+        getY: (_val: number) => padTop + innerH,
+      };
+    }
+
+    const getX = (idx: number) =>
+      series.length === 1
+        ? padLeft + innerW / 2
+        : padLeft + (idx / (series.length - 1)) * innerW;
+
+    const maxTraffic =
+      mode === "network"
+        ? Math.max(
+            100,
+            ...series.map((p) => Math.max(p.net_rx_kbps ?? 0, p.net_tx_kbps ?? 0))
+          ) * 1.15
+        : 100;
+
+    const getY = (val: number) => {
+      const clamped = Math.max(0, Math.min(maxTraffic, val));
+      return padTop + innerH - (clamped / maxTraffic) * innerH;
+    };
+
+    const primaryPoints = series.map((pt, i) => ({
+      x: getX(i),
+      y: getY(mode === "network" ? (pt.net_rx_kbps ?? 0) : pt.cpu_usage),
+    }));
+    const secondaryPoints = series.map((pt, i) => ({
+      x: getX(i),
+      y: getY(mode === "network" ? (pt.net_tx_kbps ?? 0) : pt.ram_usage),
+    }));
+    const tertiaryPoints = series.map((pt, i) => ({
+      x: getX(i),
+      y: getY(pt.disk_usage),
+    }));
+
+    const primaryPath = buildSmoothPath(primaryPoints);
+    const secondaryPath = buildSmoothPath(secondaryPoints);
+    const tertiaryPath = mode === "resources" ? buildSmoothPath(tertiaryPoints) : "";
+    const primaryArea =
+      primaryPoints.length > 0
+        ? `${primaryPath} L ${primaryPoints[primaryPoints.length - 1].x.toFixed(1)} ${baselineY} L ${primaryPoints[0].x.toFixed(1)} ${baselineY} Z`
+        : "";
+
+    const yTicks =
+      mode === "network"
+        ? [0, Math.round(maxTraffic * 0.33), Math.round(maxTraffic * 0.66), Math.round(maxTraffic)]
+        : [0, 25, 50, 75, 85, 100];
+
+    return {
+      maxTraffic,
+      primaryPoints,
+      secondaryPoints,
+      tertiaryPoints,
+      primaryPath,
+      secondaryPath,
+      tertiaryPath,
+      primaryArea,
+      yTicks,
+      getX,
+      getY,
+    };
+  }, [series, mode, innerW, innerH, baselineY]);
+
   if (series.length === 0) {
     return (
       <div
@@ -42,63 +128,22 @@ export function TelemetryChart({
     );
   }
 
-  const width = 780;
-  const height = 248;
-  const padLeft = 48;
-  const padRight = 16;
-  const padTop = 18;
-  const padBottom = 30;
-  const innerW = width - padLeft - padRight;
-  const innerH = height - padTop - padBottom;
-
-  const getX = (idx: number) =>
-    series.length === 1
-      ? padLeft + innerW / 2
-      : padLeft + (idx / (series.length - 1)) * innerW;
-
-  const maxTraffic =
-    mode === "network"
-      ? Math.max(
-          100,
-          ...series.map((p) => Math.max(p.net_rx_kbps ?? 0, p.net_tx_kbps ?? 0))
-        ) * 1.15
-      : 100;
-
-  const getY = (val: number) => {
-    const clamped = Math.max(0, Math.min(maxTraffic, val));
-    return padTop + innerH - (clamped / maxTraffic) * innerH;
-  };
-
-  const primaryPoints = series.map((pt, i) => ({
-    x: getX(i),
-    y: getY(mode === "network" ? (pt.net_rx_kbps ?? 0) : pt.cpu_usage),
-  }));
-  const secondaryPoints = series.map((pt, i) => ({
-    x: getX(i),
-    y: getY(mode === "network" ? (pt.net_tx_kbps ?? 0) : pt.ram_usage),
-  }));
-  const tertiaryPoints = series.map((pt, i) => ({
-    x: getX(i),
-    y: getY(pt.disk_usage),
-  }));
-
-  const primaryPath = buildSmoothPath(primaryPoints);
-  const secondaryPath = buildSmoothPath(secondaryPoints);
-  const tertiaryPath = mode === "resources" ? buildSmoothPath(tertiaryPoints) : "";
-
-  const baselineY = padTop + innerH;
-  const primaryArea =
-    primaryPoints.length > 0
-      ? `${primaryPath} L ${primaryPoints[primaryPoints.length - 1].x.toFixed(1)} ${baselineY} L ${primaryPoints[0].x.toFixed(1)} ${baselineY} Z`
-      : "";
+  const {
+    primaryPoints,
+    secondaryPoints,
+    tertiaryPoints,
+    primaryPath,
+    secondaryPath,
+    tertiaryPath,
+    primaryArea,
+    yTicks,
+    getX,
+    getY,
+  } = chartGeometry;
 
   const activeIdx =
     hoverIndex !== null && series[hoverIndex] ? hoverIndex : series.length - 1;
   const activePoint = series[activeIdx];
-  const yTicks =
-    mode === "network"
-      ? [0, Math.round(maxTraffic * 0.33), Math.round(maxTraffic * 0.66), Math.round(maxTraffic)]
-      : [0, 25, 50, 75, 85, 100];
 
   const gradId = mode === "network" ? "netAreaGrad" : "cpuAreaGrad";
 

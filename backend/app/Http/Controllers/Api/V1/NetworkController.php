@@ -10,6 +10,7 @@ use App\Services\ActivityLogger;
 use App\Services\NetworkProbeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
 
 class NetworkController extends Controller
@@ -22,6 +23,7 @@ class NetworkController extends Controller
             ->get();
 
         $servers = Server::query()
+            ->select(['id', 'name', 'ip_address', 'status'])
             ->with('latestMetric')
             ->orderBy('name')
             ->get();
@@ -191,23 +193,46 @@ class NetworkController extends Controller
         };
         $normalizedRange = in_array($range, ['1h', '24h', '7d'], true) ? $range : '24h';
 
-        $logs = NetworkProbeLog::query()
+        $baseQuery = NetworkProbeLog::query()
+            ->toBase()
             ->where('network_target_id', $target->id)
-            ->where('checked_at', '>=', $since)
+            ->where('checked_at', '>=', $since);
+
+        $stats = (clone $baseQuery)
+            ->selectRaw("COUNT(*) AS samples_count, SUM(CASE WHEN status IN ('up', 'degraded') THEN 1 ELSE 0 END) AS up_count, AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms, AVG(packet_loss) AS avg_packet_loss")
+            ->first();
+
+        $logs = (clone $baseQuery)
             ->orderBy('checked_at')
             ->get([
-                'id',
                 'status',
                 'latency_ms',
                 'packet_loss',
-                'http_status_code',
-                'ssl_days_remaining',
                 'checked_at',
             ]);
 
-        $total = $logs->count();
-        $upCount = $logs->whereIn('status', ['up', 'degraded'])->count();
+        $total = (int) ($stats->samples_count ?? 0);
+        $upCount = (int) ($stats->up_count ?? 0);
         $uptimePct = $total > 0 ? round(($upCount / $total) * 100, 2) : 0.0;
+
+        $maxPoints = match ($normalizedRange) {
+            '1h' => 60,
+            '7d' => 180,
+            default => 144,
+        };
+        $step = $total > $maxPoints ? (int) ceil($total / $maxPoints) : 1;
+
+        $series = [];
+        foreach ($logs as $index => $l) {
+            if ($index % $step === 0 || $index === $total - 1) {
+                $series[] = [
+                    'timestamp' => $l->checked_at ? Carbon::parse((string) $l->checked_at)->toIso8601String() : null,
+                    'status' => $l->status,
+                    'latency_ms' => $l->latency_ms !== null ? (float) $l->latency_ms : null,
+                    'packet_loss' => (float) $l->packet_loss,
+                ];
+            }
+        }
 
         return response()->json([
             'target' => $target,
@@ -215,16 +240,11 @@ class NetworkController extends Controller
             'summary' => [
                 'samples_count' => $total,
                 'uptime_pct' => $uptimePct,
-                'avg_latency_ms' => round((float) ($logs->whereNotNull('latency_ms')->avg('latency_ms') ?? 0), 2),
-                'max_latency_ms' => round((float) ($logs->whereNotNull('latency_ms')->max('latency_ms') ?? 0), 2),
-                'avg_packet_loss' => round((float) ($logs->avg('packet_loss') ?? 0), 2),
+                'avg_latency_ms' => round((float) ($stats->avg_latency_ms ?? 0), 2),
+                'max_latency_ms' => round((float) ($stats->max_latency_ms ?? 0), 2),
+                'avg_packet_loss' => round((float) ($stats->avg_packet_loss ?? 0), 2),
             ],
-            'series' => $logs->map(fn (NetworkProbeLog $l) => [
-                'timestamp' => $l->checked_at?->toIso8601String(),
-                'status' => $l->status,
-                'latency_ms' => $l->latency_ms,
-                'packet_loss' => (float) $l->packet_loss,
-            ])->values(),
+            'series' => $series,
         ]);
     }
 }

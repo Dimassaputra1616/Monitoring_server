@@ -93,6 +93,8 @@ class NetworkProbeService
             'ping',
             '-c',
             '3',
+            '-i',
+            '0.2',
             '-W',
             (string) $timeoutSec,
             $host,

@@ -43,11 +43,15 @@ services:
       CACHE_STORE: database
       SESSION_DRIVER: database
       QUEUE_CONNECTION: database
+      PHP_CLI_SERVER_WORKERS: ${PHP_CLI_SERVER_WORKERS:-4}
     ports:
       - "8000:8000"
     command: >
       sh -c "php artisan migrate --force &&
              php artisan db:seed --force &&
+             php artisan config:cache &&
+             php artisan route:cache &&
+             php artisan view:cache &&
              php artisan serve --host=0.0.0.0 --port=8000"
 
   scheduler:

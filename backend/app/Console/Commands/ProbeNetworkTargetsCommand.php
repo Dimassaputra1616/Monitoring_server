@@ -14,9 +14,19 @@ class ProbeNetworkTargetsCommand extends Command
 
     public function handle(NetworkProbeService $probeService): int
     {
+        $now = now();
         $targets = NetworkTarget::query()
             ->where('is_active', true)
-            ->get();
+            ->get()
+            ->filter(function (NetworkTarget $target) use ($now): bool {
+                if ($target->last_checked_at === null) {
+                    return true;
+                }
+
+                $dueAfterSeconds = max(15, ((int) $target->interval_seconds) - 5);
+
+                return $target->last_checked_at->lte($now->copy()->subSeconds($dueAfterSeconds));
+            });
 
         $probed = 0;
         foreach ($targets as $target) {

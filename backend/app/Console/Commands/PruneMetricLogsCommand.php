@@ -3,28 +3,35 @@
 namespace App\Console\Commands;
 
 use App\Models\MetricLog;
+use App\Models\NetworkProbeLog;
 use Illuminate\Console\Command;
 
 class PruneMetricLogsCommand extends Command
 {
     protected $signature = 'sentinelpulse:prune-metrics {--days= : Override retention period in days}';
 
-    protected $description = 'Prune metric_logs older than the configured retention period (default: 30 days).';
+    protected $description = 'Prune metric_logs and network_probe_logs older than the configured retention period.';
 
     public function handle(): int
     {
         $daysOption = $this->option('days');
-        $retentionDays = $daysOption !== null
+        $metricRetentionDays = $daysOption !== null
             ? max(1, (int) $daysOption)
             : max(1, (int) config('sentinelpulse.metric_retention_days', 30));
 
-        $cutoff = now()->subDays($retentionDays);
+        $probeRetentionDays = $daysOption !== null
+            ? max(1, (int) $daysOption)
+            : max(1, (int) config('sentinelpulse.network_probe_retention_days', 14));
 
-        $deleted = MetricLog::query()
-            ->where('created_at', '<', $cutoff)
+        $deletedMetrics = MetricLog::query()
+            ->where('created_at', '<', now()->subDays($metricRetentionDays))
             ->delete();
 
-        $this->info("Pruned {$deleted} metric_logs rows older than {$retentionDays} days.");
+        $deletedProbes = NetworkProbeLog::query()
+            ->where('checked_at', '<', now()->subDays($probeRetentionDays))
+            ->delete();
+
+        $this->info("Pruned {$deletedMetrics} metric_logs (> {$metricRetentionDays}d) and {$deletedProbes} network_probe_logs (> {$probeRetentionDays}d).");
 
         return self::SUCCESS;
     }

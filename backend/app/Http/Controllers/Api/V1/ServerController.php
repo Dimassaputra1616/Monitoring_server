@@ -9,6 +9,7 @@ use App\Models\Server;
 use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 
 class ServerController extends Controller
 {
@@ -20,7 +21,12 @@ class ServerController extends Controller
                 'securityEvents as unresolved_events_count' => fn ($q) => $q->where('is_resolved', false),
             ])
             ->orderBy('name')
-            ->get();
+            ->get()
+            ->each(fn (Server $s) => $s->makeHidden([
+                'baseline_file_hashes',
+                'latest_containers',
+                'latest_processes',
+            ]));
 
         return response()->json([
             'data' => $servers,
@@ -263,9 +269,22 @@ class ServerController extends Controller
         };
         $normalizedRange = in_array($range, ['1h', '24h', '7d'], true) ? $range : '24h';
 
-        $logs = MetricLog::query()
+        $baseQuery = MetricLog::query()
+            ->toBase()
             ->where('server_id', $server->id)
-            ->where('created_at', '>=', $since)
+            ->where('created_at', '>=', $since);
+
+        $stats = (clone $baseQuery)
+            ->selectRaw('COUNT(*) AS samples_count, AVG(cpu_usage) AS avg_cpu, MAX(cpu_usage) AS max_cpu, AVG(ram_usage) AS avg_ram, MAX(ram_usage) AS max_ram')
+            ->first();
+
+        $latestDisk = (clone $baseQuery)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(1)
+            ->value('disk_usage');
+
+        $logs = (clone $baseQuery)
             ->orderBy('created_at')
             ->get([
                 'id',
@@ -277,7 +296,6 @@ class ServerController extends Controller
                 'net_rx_kbps',
                 'net_tx_kbps',
                 'tcp_established',
-                'services_status',
                 'created_at',
             ]);
 
@@ -287,14 +305,14 @@ class ServerController extends Controller
             default => 144,
         };
 
-        $total = $logs->count();
+        $total = (int) ($stats->samples_count ?? 0);
         $step = $total > $maxPoints ? (int) ceil($total / $maxPoints) : 1;
 
         $series = [];
         foreach ($logs as $index => $log) {
             if ($index % $step === 0 || $index === $total - 1) {
                 $series[] = [
-                    'timestamp' => $log->created_at?->toIso8601String(),
+                    'timestamp' => $log->created_at ? Carbon::parse((string) $log->created_at)->toIso8601String() : null,
                     'cpu_usage' => (float) $log->cpu_usage,
                     'ram_usage' => (float) $log->ram_usage,
                     'disk_usage' => (float) $log->disk_usage,
@@ -312,11 +330,11 @@ class ServerController extends Controller
             'range' => $normalizedRange,
             'summary' => [
                 'samples_count' => $total,
-                'avg_cpu' => round((float) ($logs->avg('cpu_usage') ?? 0), 1),
-                'max_cpu' => round((float) ($logs->max('cpu_usage') ?? 0), 1),
-                'avg_ram' => round((float) ($logs->avg('ram_usage') ?? 0), 1),
-                'max_ram' => round((float) ($logs->max('ram_usage') ?? 0), 1),
-                'latest_disk' => round((float) ($logs->last()?->disk_usage ?? 0), 1),
+                'avg_cpu' => round((float) ($stats->avg_cpu ?? 0), 1),
+                'max_cpu' => round((float) ($stats->max_cpu ?? 0), 1),
+                'avg_ram' => round((float) ($stats->avg_ram ?? 0), 1),
+                'max_ram' => round((float) ($stats->max_ram ?? 0), 1),
+                'latest_disk' => round((float) ($latestDisk ?? 0), 1),
             ],
             'series' => $series,
         ]);
