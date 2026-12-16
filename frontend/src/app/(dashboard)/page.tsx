@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type { DashboardSummaryResponse } from "@/lib/types";
 import { ProvisionServerModal } from "@/components/ProvisionServerModal";
@@ -59,9 +60,9 @@ export default function CommandOverviewPage() {
 
   useEffect(() => {
     void fetchSummary();
-    const timer = window.setInterval(() => void fetchSummary(), 30000);
-    return () => window.clearInterval(timer);
   }, [fetchSummary]);
+
+  useVisibilityPolling(fetchSummary, 25000, !provisionOpen);
 
   const handleResolve = async (eventId: number) => {
     setResolvingId(eventId);

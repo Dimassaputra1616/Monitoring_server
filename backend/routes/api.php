@@ -67,6 +67,7 @@ Route::prefix('v1')->group(function (): void {
             Route::patch('/network/targets/{target}', [NetworkController::class, 'updateTarget']);
             Route::delete('/network/targets/{target}', [NetworkController::class, 'destroyTarget']);
             Route::post('/network/targets/{target}/probe', [NetworkController::class, 'probeNow']);
+            Route::post('/network/diagnostics', [NetworkController::class, 'runDiagnostic']);
         });
 
         // User & Role Management + Audit Trail Endpoints (Admin only)

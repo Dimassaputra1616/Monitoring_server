@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, RotateCcw, ShieldAlert, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { useAuth } from "@/lib/auth-context";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type {
@@ -74,6 +75,12 @@ export default function ServerDetailPage() {
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
+
+  useVisibilityPolling(
+    loadDetail,
+    20000,
+    !editingOpen && !confirmRotateOpen && pendingMitigation === null && rotatedProvisioning === null
+  );
 
   const handleApprovePorts = async () => {
     if (!server) return;

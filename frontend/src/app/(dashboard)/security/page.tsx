@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, ChevronDown, ChevronRight, Download, Search, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type { SecurityEventItem } from "@/lib/types";
 import { SeverityBadge } from "@/components/StatusBadge";
@@ -31,8 +32,10 @@ export default function SecurityPulsePage() {
   const [banBusy, setBanBusy] = useState(false);
   const [banNotice, setBanNotice] = useState<string | null>(null);
 
-  const loadEvents = useCallback(async () => {
-    setLoading(true);
+  const loadEvents = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const res = await api.listSecurityEvents({
         severity: severity || undefined,
@@ -46,13 +49,17 @@ export default function SecurityPulsePage() {
       setTotalPages(res.pagination.totalPages);
       setTotalItems(res.pagination.totalItems);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [severity, eventType, resolvedFilter, search, page]);
 
   useEffect(() => {
     void loadEvents();
   }, [loadEvents]);
+
+  useVisibilityPolling(() => loadEvents(true), 20000, banTarget === null);
 
   const handleResolve = async (id: number) => {
     await api.resolveSecurityEvent(id);

@@ -89,7 +89,7 @@ class NetworkController extends Controller
         $validated = $request->validate([
             'server_id' => ['nullable', 'uuid', 'exists:servers,id'],
             'name' => ['required', 'string', 'max:120'],
-            'probe_type' => ['required', 'string', Rule::in(['icmp', 'tcp', 'http'])],
+            'probe_type' => ['required', 'string', Rule::in(['icmp', 'tcp', 'http', 'dns', 'snmp'])],
             'target_host' => ['required', 'string', 'max:255'],
             'target_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
             'interval_seconds' => ['nullable', 'integer', 'min:15', 'max:3600'],
@@ -104,7 +104,11 @@ class NetworkController extends Controller
             'name' => $validated['name'],
             'probe_type' => $validated['probe_type'],
             'target_host' => $validated['target_host'],
-            'target_port' => $validated['target_port'] ?? ($validated['probe_type'] === 'tcp' ? 80 : null),
+            'target_port' => $validated['target_port'] ?? match ($validated['probe_type']) {
+                'tcp' => 80,
+                'snmp' => 161,
+                default => null,
+            },
             'interval_seconds' => $validated['interval_seconds'] ?? 60,
             'timeout_ms' => $validated['timeout_ms'] ?? 3000,
             'latency_threshold_ms' => $validated['latency_threshold_ms'] ?? 250,
@@ -127,7 +131,7 @@ class NetworkController extends Controller
     {
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:120'],
-            'probe_type' => ['sometimes', 'required', 'string', Rule::in(['icmp', 'tcp', 'http'])],
+            'probe_type' => ['sometimes', 'required', 'string', Rule::in(['icmp', 'tcp', 'http', 'dns', 'snmp'])],
             'target_host' => ['sometimes', 'required', 'string', 'max:255'],
             'target_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
             'timeout_ms' => ['sometimes', 'integer', 'min:500', 'max:15000'],
@@ -160,6 +164,20 @@ class NetworkController extends Controller
         return response()->json([
             'data' => $target->fresh('server:id,name,ip_address'),
             'probe_log' => $log,
+        ]);
+    }
+
+    public function runDiagnostic(Request $request, NetworkProbeService $probeService): JsonResponse
+    {
+        $validated = $request->validate([
+            'mode' => ['required', 'string', Rule::in(['dns', 'traceroute'])],
+            'host' => ['required', 'string', 'max:253', 'regex:/^[a-zA-Z0-9.:-]+$/'],
+        ]);
+
+        $result = $probeService->runDiagnostic($validated['mode'], $validated['host']);
+
+        return response()->json([
+            'data' => $result,
         ]);
     }
 

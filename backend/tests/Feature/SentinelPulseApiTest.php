@@ -13,6 +13,7 @@ use App\Models\Server;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Tests\TestCase;
 
 class SentinelPulseApiTest extends TestCase
@@ -848,5 +849,73 @@ class SentinelPulseApiTest extends TestCase
             ->getJson('/api/v1/activity-logs/export?format=json')
             ->assertOk()
             ->assertJsonPath('count', 1);
+    }
+
+    public function test_network_dns_snmp_probes_and_on_demand_diagnostics(): void
+    {
+        Process::fake([
+            'snmpget *' => Process::result(output: 'SNMPv2-MIB::sysDescr.0 = STRING: RouterOS MikroTik RB5009'),
+            'traceroute *' => Process::result(output: " 1  192.168.1.1  0.452 ms\n 2  1.1.1.1  4.120 ms"),
+        ]);
+
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+        $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
+
+        // Create SNMP target (MikroTik router) & probe it
+        $snmpRes = $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/network/targets', [
+                'name' => 'Core MikroTik',
+                'probe_type' => 'snmp',
+                'target_host' => 'public@192.168.1.1',
+                'run_initial_probe' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.probe_type', 'snmp')
+            ->assertJsonPath('data.target_port', 161);
+
+        // Create DNS target
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/network/targets', [
+                'name' => 'Primary DNS Check',
+                'probe_type' => 'dns',
+                'target_host' => 'A:localhost',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.probe_type', 'dns');
+
+        // Viewer cannot run diagnostics
+        $this->actingAs($viewer, 'sanctum')
+            ->postJson('/api/v1/network/diagnostics', [
+                'mode' => 'traceroute',
+                'host' => '1.1.1.1',
+            ])
+            ->assertStatus(403);
+
+        // Operator runs traceroute diagnostic
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/network/diagnostics', [
+                'mode' => 'traceroute',
+                'host' => '1.1.1.1',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.mode', 'traceroute')
+            ->assertJsonPath('data.host', '1.1.1.1');
+
+        // Operator runs DNS lookup diagnostic
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/network/diagnostics', [
+                'mode' => 'dns',
+                'host' => 'localhost',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.mode', 'dns');
+
+        // Verify invalid host is rejected by validation
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/network/diagnostics', [
+                'mode' => 'traceroute',
+                'host' => '1.1.1.1; cat /etc/passwd',
+            ])
+            ->assertStatus(422);
     }
 }

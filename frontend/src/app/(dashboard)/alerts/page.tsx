@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { formatRelativeTime, getMetricTypeLabel } from "@/lib/format";
 import type {
   AlertLogItem,
@@ -37,8 +38,10 @@ export default function AlertRulesPage() {
   const [webhookUrl, setWebhookUrl] = useState("");
   const [cooldownMinutes, setCooldownMinutes] = useState("15");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const [rulesRes, logsRes, srvRes] = await Promise.all([
         api.listAlertRules(),
@@ -49,13 +52,17 @@ export default function AlertRulesPage() {
       setLogs(logsRes.data);
       setServers(srvRes.data);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useVisibilityPolling(() => loadData(true), 30000, !showCreateForm && deletingRule === null);
 
   const resetForm = () => {
     setEditingRule(null);

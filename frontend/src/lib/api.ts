@@ -5,6 +5,7 @@ import type {
   AlertMetricType,
   AlertRuleItem,
   DashboardSummaryResponse,
+  NetworkDiagnosticResult,
   NetworkOverviewResponse,
   NetworkTargetItem,
   NetworkTargetLogsResponse,
@@ -322,6 +323,13 @@ export const api = {
 
   getNetworkTargetLogs(id: string, range: "1h" | "24h" | "7d") {
     return request<NetworkTargetLogsResponse>(`/network/targets/${id}/logs?range=${range}`);
+  },
+
+  runNetworkDiagnostic(mode: "dns" | "traceroute", host: string) {
+    return request<{ data: NetworkDiagnosticResult }>("/network/diagnostics", {
+      method: "POST",
+      body: JSON.stringify({ mode, host }),
+    });
   },
 
   listUsers() {

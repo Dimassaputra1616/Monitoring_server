@@ -242,7 +242,15 @@ export interface PaginatedResponse<T> {
   };
 }
 
-export type ProbeType = "icmp" | "tcp" | "http";
+export type ProbeType = "icmp" | "tcp" | "http" | "dns" | "snmp";
+
+export interface NetworkDiagnosticResult {
+  mode: "dns" | "traceroute";
+  host: string;
+  duration_ms: number;
+  output: string;
+  records: Array<Record<string, unknown>>;
+}
 export type ProbeStatus = "up" | "degraded" | "down" | "unknown";
 
 export interface NetworkTargetItem {

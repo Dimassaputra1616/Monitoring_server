@@ -23,6 +23,8 @@ class NetworkProbeService
         $result = match ($target->probe_type) {
             'tcp' => $this->probeTcp($target),
             'http' => $this->probeHttp($target),
+            'dns' => $this->probeDns($target),
+            'snmp' => $this->probeSnmp($target),
             default => $this->probeIcmp($target),
         };
 
@@ -234,6 +236,201 @@ class NetworkProbeService
                 'error_message' => $e->getMessage(),
             ];
         }
+    }
+
+    /**
+     * @return array{status: string, latency_ms: ?float, packet_loss: float, http_status_code: ?int, ssl_days_remaining: ?int, error_message: ?string}
+     */
+    private function probeDns(NetworkTarget $target): array
+    {
+        $raw = trim($target->target_host);
+        $recordType = 'A';
+        $host = $raw;
+
+        if (str_contains($raw, ':')) {
+            [$prefix, $rest] = explode(':', $raw, 2);
+            $upper = strtoupper(trim($prefix));
+            if (in_array($upper, ['A', 'AAAA', 'MX', 'TXT', 'CNAME', 'NS'], true)) {
+                $recordType = $upper;
+                $host = trim($rest);
+            }
+        }
+
+        $typeFlag = match ($recordType) {
+            'AAAA' => DNS_AAAA,
+            'MX' => DNS_MX,
+            'TXT' => DNS_TXT,
+            'CNAME' => DNS_CNAME,
+            'NS' => DNS_NS,
+            default => DNS_A,
+        };
+
+        $start = hrtime(true);
+        $records = @dns_get_record($host, $typeFlag);
+        $elapsedMs = round((hrtime(true) - $start) / 1_000_000, 2);
+
+        if (is_array($records) && count($records) > 0) {
+            return [
+                'status' => 'up',
+                'latency_ms' => $elapsedMs,
+                'packet_loss' => 0.0,
+                'http_status_code' => null,
+                'ssl_days_remaining' => null,
+                'error_message' => null,
+            ];
+        }
+
+        return [
+            'status' => 'down',
+            'latency_ms' => $elapsedMs,
+            'packet_loss' => 100.0,
+            'http_status_code' => null,
+            'ssl_days_remaining' => null,
+            'error_message' => "No {$recordType} DNS records returned for {$host}.",
+        ];
+    }
+
+    /**
+     * @return array{status: string, latency_ms: ?float, packet_loss: float, http_status_code: ?int, ssl_days_remaining: ?int, error_message: ?string}
+     */
+    private function probeSnmp(NetworkTarget $target): array
+    {
+        $raw = trim($target->target_host);
+        $community = 'public';
+        $host = $raw;
+
+        if (str_contains($raw, '@')) {
+            [$commPart, $hostPart] = explode('@', $raw, 2);
+            if ($commPart !== '' && preg_match('/^[a-zA-Z0-9_.-]{1,64}$/', $commPart)) {
+                $community = $commPart;
+            }
+            $host = trim($hostPart);
+        }
+
+        if (! filter_var($host, FILTER_VALIDATE_IP) && ! preg_match('/^[a-zA-Z0-9.-]{1,253}$/', $host)) {
+            return [
+                'status' => 'down',
+                'latency_ms' => null,
+                'packet_loss' => 100.0,
+                'http_status_code' => null,
+                'ssl_days_remaining' => null,
+                'error_message' => 'Invalid SNMP target host.',
+            ];
+        }
+
+        $port = $target->target_port ?: 161;
+        $timeoutSec = max(1, (int) ceil($target->timeout_ms / 1000));
+        $start = hrtime(true);
+
+        if (function_exists('snmp2_get')) {
+            $sysDescr = @snmp2_get("{$host}:{$port}", $community, '1.3.6.1.2.1.1.1.0', $timeoutSec * 1_000_000, 1);
+            $elapsedMs = round((hrtime(true) - $start) / 1_000_000, 2);
+            if ($sysDescr !== false) {
+                return [
+                    'status' => 'up',
+                    'latency_ms' => $elapsedMs,
+                    'packet_loss' => 0.0,
+                    'http_status_code' => null,
+                    'ssl_days_remaining' => null,
+                    'error_message' => null,
+                ];
+            }
+        }
+
+        $process = Process::timeout($timeoutSec + 2)->run([
+            'snmpget',
+            '-v2c',
+            '-c',
+            $community,
+            '-t',
+            (string) $timeoutSec,
+            '-r',
+            '1',
+            "{$host}:{$port}",
+            '1.3.6.1.2.1.1.1.0',
+            '1.3.6.1.2.1.1.3.0',
+        ]);
+        $elapsedMs = round((hrtime(true) - $start) / 1_000_000, 2);
+
+        if ($process->successful()) {
+            return [
+                'status' => 'up',
+                'latency_ms' => $elapsedMs,
+                'packet_loss' => 0.0,
+                'http_status_code' => null,
+                'ssl_days_remaining' => null,
+                'error_message' => null,
+            ];
+        }
+
+        $errText = trim($process->errorOutput() ?: $process->output() ?: 'SNMP agent unreachable or snmpget not installed.');
+
+        return [
+            'status' => 'down',
+            'latency_ms' => null,
+            'packet_loss' => 100.0,
+            'http_status_code' => null,
+            'ssl_days_remaining' => null,
+            'error_message' => mb_substr($errText, 0, 250),
+        ];
+    }
+
+    /**
+     * Run on-demand DNS lookup or Traceroute diagnostic against a sanitized host.
+     *
+     * @return array{mode: string, host: string, duration_ms: float, output: string, records: list<array<string, mixed>>}
+     */
+    public function runDiagnostic(string $mode, string $host): array
+    {
+        $cleanHost = trim($host);
+        if (! filter_var($cleanHost, FILTER_VALIDATE_IP) && ! preg_match('/^[a-zA-Z0-9.-]{1,253}$/', $cleanHost)) {
+            return [
+                'mode' => $mode,
+                'host' => $cleanHost,
+                'duration_ms' => 0.0,
+                'output' => 'Invalid host or IP address.',
+                'records' => [],
+            ];
+        }
+
+        $start = hrtime(true);
+
+        if ($mode === 'dns') {
+            $rawRecords = @dns_get_record($cleanHost, DNS_A | DNS_AAAA | DNS_MX | DNS_TXT | DNS_NS);
+            $elapsedMs = round((hrtime(true) - $start) / 1_000_000, 2);
+            $records = is_array($rawRecords) ? array_values($rawRecords) : [];
+
+            $lines = array_map(function (array $rec): string {
+                $type = $rec['type'] ?? 'REC';
+                $val = $rec['ip'] ?? $rec['ipv6'] ?? $rec['target'] ?? $rec['txt'] ?? json_encode($rec);
+                $ttl = $rec['ttl'] ?? '-';
+
+                return sprintf('%-6s TTL=%-6s %s', $type, $ttl, (string) $val);
+            }, $records);
+
+            return [
+                'mode' => 'dns',
+                'host' => $cleanHost,
+                'duration_ms' => $elapsedMs,
+                'output' => $lines ? implode("\n", $lines) : "No DNS records found for {$cleanHost}.",
+                'records' => $records,
+            ];
+        }
+
+        $process = Process::timeout(15)->run(['traceroute', '-n', '-m', '15', '-w', '2', $cleanHost]);
+        if (! $process->successful() && trim($process->output()) === '') {
+            $process = Process::timeout(15)->run(['tracepath', '-n', '-m', '15', $cleanHost]);
+        }
+        $elapsedMs = round((hrtime(true) - $start) / 1_000_000, 2);
+        $output = trim($process->output() ?: $process->errorOutput() ?: 'Traceroute produced no output.');
+
+        return [
+            'mode' => 'traceroute',
+            'host' => $cleanHost,
+            'duration_ms' => $elapsedMs,
+            'output' => $output,
+            'records' => [],
+        ];
     }
 
     private function inspectSslDaysRemaining(string $url, int $timeoutSec): ?int

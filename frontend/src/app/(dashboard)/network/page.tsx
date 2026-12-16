@@ -2,12 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Network, Play, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { formatRelativeTime, formatShortTimestamp } from "@/lib/format";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { useAuth } from "@/lib/auth-context";
 import type {
+  NetworkDiagnosticResult,
   NetworkOverviewResponse,
   NetworkTargetItem,
   NetworkTargetLogsResponse,
@@ -78,6 +80,12 @@ export default function NetworkMonitoringPage() {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [deletingTarget, setDeletingTarget] = useState<NetworkTargetItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+
+  const [diagMode, setDiagMode] = useState<"traceroute" | "dns">("traceroute");
+  const [diagHost, setDiagHost] = useState("1.1.1.1");
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagResult, setDiagResult] = useState<NetworkDiagnosticResult | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<NetworkTargetItem | null>(null);
   const [targetLogs, setTargetLogs] = useState<NetworkTargetLogsResponse | null>(null);
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
@@ -111,9 +119,9 @@ export default function NetworkMonitoringPage() {
 
   useEffect(() => {
     void loadOverview();
-    const timer = window.setInterval(() => void loadOverview(), 30000);
-    return () => window.clearInterval(timer);
   }, [loadOverview]);
+
+  useVisibilityPolling(loadOverview, 25000, !showForm && deletingTarget === null);
 
   useEffect(() => {
     if (!selectedTarget) {
@@ -152,6 +160,21 @@ export default function NetworkMonitoringPage() {
       await loadOverview();
     } finally {
       setDeletingBusy(false);
+    }
+  };
+
+  const handleRunDiagnostic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!diagHost.trim()) return;
+    setDiagRunning(true);
+    setDiagError(null);
+    try {
+      const res = await api.runNetworkDiagnostic(diagMode, diagHost.trim());
+      setDiagResult(res.data);
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : "Gagal menjalankan diagnostic.");
+    } finally {
+      setDiagRunning(false);
     }
   };
 
@@ -318,6 +341,8 @@ export default function NetworkMonitoringPage() {
                 <option value="icmp">ICMP Ping</option>
                 <option value="tcp">TCP Port</option>
                 <option value="http">HTTP / HTTPS + SSL</option>
+                <option value="dns">DNS Record Check</option>
+                <option value="snmp">SNMP v2c Device</option>
               </select>
             </div>
             <div>
@@ -329,7 +354,15 @@ export default function NetworkMonitoringPage() {
                 required
                 value={targetHost}
                 onChange={(e) => setTargetHost(e.target.value)}
-                placeholder={probeType === "http" ? "https://example.com" : "1.1.1.1"}
+                placeholder={
+                  probeType === "http"
+                    ? "https://example.com"
+                    : probeType === "dns"
+                      ? "A:example.com"
+                      : probeType === "snmp"
+                        ? "public@192.168.1.1"
+                        : "1.1.1.1"
+                }
                 className="w-full rounded-md border border-[#d0d5dd] bg-white px-3 py-1.5 font-mono text-xs text-[#111827]"
               />
             </div>
@@ -343,7 +376,7 @@ export default function NetworkMonitoringPage() {
                   type="number"
                   value={targetPort}
                   onChange={(e) => setTargetPort(e.target.value)}
-                  placeholder={probeType === "tcp" ? "5432" : "—"}
+                  placeholder={probeType === "tcp" ? "5432" : probeType === "snmp" ? "161" : "—"}
                   className="w-full rounded-md border border-[#d0d5dd] bg-white px-3 py-1.5 font-mono text-xs text-[#111827]"
                 />
               </div>
@@ -714,6 +747,171 @@ export default function NetworkMonitoringPage() {
           </tbody>
         </table>
       </section>
+
+      {/* Network Topology & On-Demand Diagnostics */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="rounded-lg border border-[#e4e7ec] bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+              <Network className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+              Infrastructure &amp; Probe Topology
+            </h2>
+            <span className="font-mono text-[11px] text-[#3f4a5a]">
+              {data.server_interfaces.length} nodes · {data.targets.length} endpoints
+            </span>
+          </div>
+          <div className="space-y-3">
+            {data.server_interfaces.length === 0 && data.targets.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+                No servers or network probes configured yet.
+              </div>
+            ) : (
+              <>
+                {data.server_interfaces.map((srv) => {
+                  const linked = data.targets.filter((t) => t.server_id === srv.server_id);
+                  return (
+                    <div
+                      key={srv.server_id}
+                      className="rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <Link
+                          href={`/servers/${srv.server_id}`}
+                          className="inline-flex items-center gap-2 text-xs font-semibold text-[#111827] hover:underline"
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              srv.status === "online"
+                                ? "bg-emerald-600"
+                                : srv.status === "warning"
+                                  ? "bg-amber-500"
+                                  : srv.status === "critical"
+                                    ? "bg-rose-600"
+                                    : "bg-zinc-400"
+                            }`}
+                          />
+                          {srv.server_name}
+                        </Link>
+                        <span className="font-mono text-[11px] text-[#3f4a5a]">
+                          {srv.ip_address || "pending"}
+                        </span>
+                      </div>
+                      {linked.length > 0 && (
+                        <div className="ml-3 border-l border-[#d0d5dd] pl-3 space-y-1">
+                          {linked.map((t) => (
+                            <div
+                              key={t.id}
+                              className="flex items-center justify-between text-[11px] font-mono"
+                            >
+                              <span className="text-[#334155]">
+                                [{t.probe_type.toUpperCase()}] {t.name}
+                              </span>
+                              <span className="text-[#111827]">
+                                {t.last_latency_ms !== null ? `${t.last_latency_ms} ms` : t.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {data.targets.filter((t) => !t.server_id).length > 0 && (
+                  <div className="rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-3 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+                      <Activity className="h-3.5 w-3.5 text-[#3f4a5a]" aria-hidden="true" />
+                      External Endpoints &amp; Network Devices
+                    </div>
+                    <div className="ml-2 border-l border-[#d0d5dd] pl-3 space-y-1">
+                      {data.targets
+                        .filter((t) => !t.server_id)
+                        .map((t) => (
+                          <div
+                            key={t.id}
+                            className="flex items-center justify-between text-[11px] font-mono"
+                          >
+                            <span className="text-[#334155]">
+                              [{t.probe_type.toUpperCase()}] {t.name} ({t.target_host})
+                            </span>
+                            <ProbeStatusBadge status={t.status} />
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-[#e4e7ec] bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+              <Terminal className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+              Live Network Diagnostics
+            </h2>
+            <span className="font-mono text-[11px] text-[#3f4a5a]">
+              Traceroute &amp; DNS Lookup
+            </span>
+          </div>
+          {canOperate ? (
+            <form onSubmit={(e) => void handleRunDiagnostic(e)} className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                <select
+                  aria-label="Diagnostic mode"
+                  value={diagMode}
+                  onChange={(e) => setDiagMode(e.target.value as "traceroute" | "dns")}
+                  className="rounded-md border border-[#d0d5dd] bg-white px-2.5 py-1.5 text-xs text-[#111827]"
+                >
+                  <option value="traceroute">Traceroute</option>
+                  <option value="dns">DNS Lookup</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={diagHost}
+                  onChange={(e) => setDiagHost(e.target.value)}
+                  placeholder="1.1.1.1 or example.com"
+                  className="flex-1 min-w-[180px] rounded-md border border-[#d0d5dd] bg-white px-3 py-1.5 font-mono text-xs text-[#111827]"
+                />
+                <button
+                  type="submit"
+                  disabled={diagRunning}
+                  className="rounded-md bg-[#111827] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1f2937] disabled:opacity-50"
+                >
+                  {diagRunning ? "Running..." : "Run"}
+                </button>
+              </div>
+              {diagError && (
+                <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {diagError}
+                </div>
+              )}
+              {diagResult ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[#3f4a5a]">
+                    <span>
+                      {diagResult.mode.toUpperCase()} → {diagResult.host}
+                    </span>
+                    <span>{diagResult.duration_ms} ms</span>
+                  </div>
+                  <pre className="max-h-56 overflow-auto rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-3 font-mono text-[11px] text-[#111827] whitespace-pre-wrap">
+                    {diagResult.output}
+                  </pre>
+                </div>
+              ) : (
+                <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+                  Run an on-demand Traceroute or DNS Lookup from the monitoring server.
+                </div>
+              )}
+            </form>
+          ) : (
+            <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+              On-demand network diagnostics require Operator or Admin permissions.
+            </div>
+          )}
+        </section>
+      </div>
 
       <ConfirmModal
         isOpen={deletingTarget !== null}

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Plus, Search } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import type { ProvisioningInfo, ServerNode, ServerStatus } from "@/lib/types";
 import { ServerFleetCard } from "@/components/ServerFleetCard";
 import { ProvisionServerModal } from "@/components/ProvisionServerModal";
@@ -45,6 +46,8 @@ export default function ServersFleetPage() {
   useEffect(() => {
     void loadServers();
   }, [loadServers]);
+
+  useVisibilityPolling(loadServers, 25000, !modalOpen && confirmAction === null);
 
   const handleConfirmExecute = async () => {
     if (!confirmAction) return;
