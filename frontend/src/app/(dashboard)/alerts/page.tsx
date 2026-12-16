@@ -241,6 +241,7 @@ export default function AlertRulesPage() {
                 <option value="file_modified">FIM File Modified</option>
                 <option value="network_target_down">Network Probe Down</option>
                 <option value="network_latency_high">Network Latency High (ms)</option>
+                <option value="ssl_expiring_soon">SSL Certificate Expiring (Days)</option>
               </select>
             </div>
           </div>

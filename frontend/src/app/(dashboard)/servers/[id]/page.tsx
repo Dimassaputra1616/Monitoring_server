@@ -3,8 +3,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, ShieldAlert, ShieldBan } from "lucide-react";
+import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, RotateCcw, ShieldAlert, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type {
   AgentCommandItem,
@@ -24,6 +25,8 @@ import { EditServerModal } from "@/components/EditServerModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
 
 export default function ServerDetailPage() {
+  const { user } = useAuth();
+  const canOperate = user?.role === "admin" || user?.role === "operator";
   const params = useParams<{ id: string }>();
   const serverId = params.id;
 
@@ -38,6 +41,13 @@ export default function ServerDetailPage() {
   const [editingOpen, setEditingOpen] = useState(false);
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [pendingMitigation, setPendingMitigation] = useState<
+    | { type: "restart_service"; service: string }
+    | { type: "unban_ip"; ip: string }
+    | null
+  >(null);
+  const [mitigationBusy, setMitigationBusy] = useState(false);
+  const [mitigationNotice, setMitigationNotice] = useState<string | null>(null);
   const [rotatedProvisioning, setRotatedProvisioning] = useState<{
     server: ServerNode;
     info: ProvisioningInfo;
@@ -86,6 +96,28 @@ export default function ServerDetailPage() {
   const handleResolveEvent = async (eventId: number) => {
     await api.resolveSecurityEvent(eventId);
     await loadDetail();
+  };
+
+  const handleConfirmMitigation = async () => {
+    if (!server || !pendingMitigation) return;
+    setMitigationBusy(true);
+    try {
+      if (pendingMitigation.type === "restart_service") {
+        await api.restartServerService(server.id, pendingMitigation.service);
+        setMitigationNotice(
+          `Queued service restart for ${pendingMitigation.service}. Executes on next agent heartbeat.`
+        );
+      } else {
+        await api.unbanServerIp(server.id, pendingMitigation.ip);
+        setMitigationNotice(
+          `Queued IP unban for ${pendingMitigation.ip}. Executes on next agent heartbeat.`
+        );
+      }
+      setPendingMitigation(null);
+      await loadDetail();
+    } finally {
+      setMitigationBusy(false);
+    }
   };
 
   if (loading) {
@@ -264,7 +296,20 @@ export default function ServerDetailPage() {
                   <tr key={svc}>
                     <td className="py-2.5 text-[#111827]">{svc}.service</td>
                     <td className="py-2.5 text-right">
-                      <ServiceStateBadge state={state} />
+                      <div className="inline-flex items-center gap-2">
+                        <ServiceStateBadge state={state} />
+                        {canOperate && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingMitigation({ type: "restart_service", service: svc })}
+                            title={`Restart ${svc}.service`}
+                            className="inline-flex items-center gap-1 rounded border border-[#e4e7ec] bg-white px-2 py-0.5 font-sans text-[11px] font-medium text-[#334155] hover:bg-[#f9fafb] hover:border-[#d0d5dd]"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            Restart
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -458,6 +503,21 @@ export default function ServerDetailPage() {
             {commands.length} recent commands
           </span>
         </div>
+        {mitigationNotice && (
+          <div
+            role="status"
+            className="mx-4 mt-3 flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"
+          >
+            <span>{mitigationNotice}</span>
+            <button
+              type="button"
+              onClick={() => setMitigationNotice(null)}
+              className="font-medium text-emerald-700 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {commands.length === 0 ? (
           <div className="p-6 text-center text-xs text-[#3f4a5a]">
             No remote mitigation commands issued for this node.
@@ -485,17 +545,28 @@ export default function ServerDetailPage() {
                     <p className="font-mono text-[11px] text-[#334155]">{cmd.output}</p>
                   )}
                 </div>
-                <span
-                  className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium uppercase ${
-                    cmd.status === "executed"
-                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                      : cmd.status === "failed"
-                        ? "bg-rose-50 text-rose-700 border border-rose-200"
-                        : "bg-[#f9fafb] text-[#334155] border border-[#e4e7ec]"
-                  }`}
-                >
-                  {cmd.status}
-                </span>
+                <div className="flex items-center gap-2">
+                  {canOperate && cmd.command_type === "ban_ip" && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingMitigation({ type: "unban_ip", ip: cmd.target_value })}
+                      className="rounded border border-[#e4e7ec] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#f9fafb] hover:border-[#d0d5dd]"
+                    >
+                      Unban
+                    </button>
+                  )}
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium uppercase ${
+                      cmd.status === "executed"
+                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                        : cmd.status === "failed"
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : "bg-[#f9fafb] text-[#334155] border border-[#e4e7ec]"
+                    }`}
+                  >
+                    {cmd.status}
+                  </span>
+                </div>
               </li>
             ))}
           </ul>
@@ -573,6 +644,31 @@ export default function ServerDetailPage() {
         busy={rotating}
         onCancel={() => setConfirmRotateOpen(false)}
         onConfirm={() => void handleRotateKey()}
+      />
+
+      <ConfirmModal
+        isOpen={pendingMitigation !== null}
+        title={
+          pendingMitigation?.type === "restart_service"
+            ? `Restart ${pendingMitigation.service}.service`
+            : pendingMitigation?.type === "unban_ip"
+              ? `Unban IP ${pendingMitigation.ip}`
+              : "Confirm Action"
+        }
+        description={
+          pendingMitigation?.type === "restart_service"
+            ? `Kirim perintah restart service ${pendingMitigation.service} ke node ${server.name}? Perintah akan dieksekusi pada heartbeat agent berikutnya.`
+            : pendingMitigation?.type === "unban_ip"
+              ? `Kirim perintah hapus blokir IP ${pendingMitigation.ip} (fail2ban/ufw) ke node ${server.name}?`
+              : ""
+        }
+        confirmLabel={
+          pendingMitigation?.type === "restart_service" ? "Queue Restart" : "Queue Unban"
+        }
+        variant="default"
+        busy={mitigationBusy}
+        onCancel={() => setPendingMitigation(null)}
+        onConfirm={() => void handleConfirmMitigation()}
       />
     </div>
   );

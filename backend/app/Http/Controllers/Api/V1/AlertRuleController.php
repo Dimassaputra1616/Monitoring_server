@@ -25,6 +25,7 @@ class AlertRuleController extends Controller
         'file_modified',
         'network_target_down',
         'network_latency_high',
+        'ssl_expiring_soon',
     ];
 
     public function index(): JsonResponse

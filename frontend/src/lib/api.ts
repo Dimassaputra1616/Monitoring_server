@@ -170,6 +170,26 @@ export const api = {
     );
   },
 
+  unbanServerIp(serverId: string, ip: string) {
+    return request<{ status: string; data: AgentCommandItem }>(
+      `/servers/${serverId}/commands/unban-ip`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ip }),
+      }
+    );
+  },
+
+  restartServerService(serverId: string, service: string) {
+    return request<{ status: string; data: AgentCommandItem }>(
+      `/servers/${serverId}/commands/restart-service`,
+      {
+        method: "POST",
+        body: JSON.stringify({ service }),
+      }
+    );
+  },
+
   updateServer(
     id: string,
     input: Partial<{

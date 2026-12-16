@@ -77,6 +77,8 @@ export function getMetricTypeLabel(type: AlertMetricType | string): string {
       return "Network Probe Down";
     case "network_latency_high":
       return "Network Latency High (ms)";
+    case "ssl_expiring_soon":
+      return "SSL Certificate Expiring (Days)";
     default:
       return type;
   }

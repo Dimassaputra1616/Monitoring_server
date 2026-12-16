@@ -116,6 +116,43 @@ SYN-RECV   0      0      10.0.0.5:443        185.220.101.4:33211
         self.assertEqual(procs[0]["command"], "php8.4")
         self.assertEqual(procs[0]["cpu_pct"], 34.2)
 
+    def test_execute_mitigation_command_validation_and_actions(self) -> None:
+        status, msg = agent.execute_mitigation_command(
+            {"command_type": "ban_ip", "target_value": "not-an-ip; rm -rf /"}
+        )
+        self.assertEqual(status, "failed")
+        self.assertIn("Rejected", msg)
+
+        status, msg = agent.execute_mitigation_command(
+            {"command_type": "restart_service", "target_value": "nginx;whoami"}
+        )
+        self.assertEqual(status, "failed")
+        self.assertIn("Rejected", msg)
+
+        orig_run_cmd = agent.run_cmd
+        try:
+            calls: list[list[str]] = []
+
+            def fake_run_cmd(args: list[str], timeout: float = 3.0) -> tuple[int, str]:
+                calls.append(args)
+                return 0, "ok"
+
+            agent.run_cmd = fake_run_cmd
+
+            st_unban, _ = agent.execute_mitigation_command(
+                {"command_type": "unban_ip", "target_value": "203.0.113.99"}
+            )
+            self.assertEqual(st_unban, "executed")
+            self.assertEqual(calls[-1], ["fail2ban-client", "set", "sshd", "unbanip", "203.0.113.99"])
+
+            st_restart, _ = agent.execute_mitigation_command(
+                {"command_type": "restart_service", "target_value": "nginx"}
+            )
+            self.assertEqual(st_restart, "executed")
+            self.assertEqual(calls[-1], ["systemctl", "restart", "nginx"])
+        finally:
+            agent.run_cmd = orig_run_cmd
+
 
 if __name__ == "__main__":
     unittest.main()

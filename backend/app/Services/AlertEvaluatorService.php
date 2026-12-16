@@ -105,7 +105,7 @@ class AlertEvaluatorService
     {
         $rules = AlertRule::query()
             ->where('is_active', true)
-            ->whereIn('metric_type', ['network_target_down', 'network_latency_high'])
+            ->whereIn('metric_type', ['network_target_down', 'network_latency_high', 'ssl_expiring_soon'])
             ->where(function ($query) use ($target): void {
                 $query->whereNull('server_id');
                 if ($target->server_id) {
@@ -147,6 +147,16 @@ class AlertEvaluatorService
                     $breached = true;
                     $metricValue = round($probeLog->latency_ms, 1).' ms';
                     $message = "Network probe {$target->name} latency {$metricValue} exceeded {$threshold} ms.";
+                }
+            } elseif (
+                $rule->metric_type === 'ssl_expiring_soon'
+                && $probeLog->ssl_days_remaining !== null
+            ) {
+                $threshold = $rule->threshold > 0 ? (int) $rule->threshold : 14;
+                if ($probeLog->ssl_days_remaining <= $threshold) {
+                    $breached = true;
+                    $metricValue = "{$probeLog->ssl_days_remaining}d left";
+                    $message = "SSL certificate for {$target->name} ({$target->target_host}) expires in {$probeLog->ssl_days_remaining} days (threshold <= {$threshold} days).";
                 }
             }
 

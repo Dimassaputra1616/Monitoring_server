@@ -18,7 +18,8 @@ export type AlertMetricType =
   | "new_open_port"
   | "file_modified"
   | "network_target_down"
-  | "network_latency_high";
+  | "network_latency_high"
+  | "ssl_expiring_soon";
 
 export type UserRole = "admin" | "operator" | "viewer";
 

@@ -52,6 +52,8 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/servers/{server}', [ServerController::class, 'destroy']);
             Route::post('/servers/{server}/rotate-key', [ServerController::class, 'rotateKey']);
             Route::post('/servers/{server}/commands/ban-ip', [ServerController::class, 'banIp']);
+            Route::post('/servers/{server}/commands/unban-ip', [ServerController::class, 'unbanIp']);
+            Route::post('/servers/{server}/commands/restart-service', [ServerController::class, 'restartService']);
 
             Route::patch('/security-events/{securityEvent}/resolve', [SecurityEventController::class, 'resolve']);
 

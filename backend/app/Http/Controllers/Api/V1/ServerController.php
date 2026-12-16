@@ -121,6 +121,71 @@ class ServerController extends Controller
         ], 201);
     }
 
+    public function unbanIp(Request $request, Server $server): JsonResponse
+    {
+        $validated = $request->validate([
+            'ip' => ['required', 'ip'],
+        ]);
+
+        $command = AgentCommand::query()->create([
+            'server_id' => $server->id,
+            'issued_by_user_id' => $request->user()?->id,
+            'command_type' => 'unban_ip',
+            'target_value' => $validated['ip'],
+            'status' => 'pending',
+        ]);
+
+        ActivityLogger::record(
+            $request,
+            'server.unban_ip_queued',
+            "Queued remote IP unban for {$validated['ip']} on {$server->name}.",
+            'server',
+            $server->id,
+            metadata: ['ip' => $validated['ip'], 'command_id' => $command->id],
+        );
+
+        return response()->json([
+            'status' => 'queued',
+            'data' => $command->load('issuer:id,name,email'),
+        ], 201);
+    }
+
+    public function restartService(Request $request, Server $server): JsonResponse
+    {
+        $validated = $request->validate([
+            'service' => ['required', 'string', 'max:50', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,49}$/'],
+        ]);
+
+        $allowedServices = array_map('strval', (array) ($server->monitored_services ?? []));
+        if (! in_array($validated['service'], $allowedServices, true)) {
+            return response()->json([
+                'message' => "Service {$validated['service']} is not in monitored_services for this server.",
+            ], 422);
+        }
+
+        $command = AgentCommand::query()->create([
+            'server_id' => $server->id,
+            'issued_by_user_id' => $request->user()?->id,
+            'command_type' => 'restart_service',
+            'target_value' => $validated['service'],
+            'status' => 'pending',
+        ]);
+
+        ActivityLogger::record(
+            $request,
+            'server.restart_service_queued',
+            "Queued remote service restart for {$validated['service']} on {$server->name}.",
+            'server',
+            $server->id,
+            metadata: ['service' => $validated['service'], 'command_id' => $command->id],
+        );
+
+        return response()->json([
+            'status' => 'queued',
+            'data' => $command->load('issuer:id,name,email'),
+        ], 201);
+    }
+
     public function update(Request $request, Server $server): JsonResponse
     {
         $validated = $request->validate([

@@ -6,6 +6,7 @@ use App\Models\AgentCommand;
 use App\Models\AlertLog;
 use App\Models\AlertRule;
 use App\Models\MetricLog;
+use App\Models\NetworkProbeLog;
 use App\Models\NetworkTarget;
 use App\Models\SecurityEvent;
 use App\Models\Server;
@@ -671,6 +672,115 @@ class SentinelPulseApiTest extends TestCase
         $this->assertDatabaseHas('alert_logs', [
             'server_id' => $server->id,
             'metric_type' => 'network_target_down',
+            'status' => 'sent',
+        ]);
+    }
+
+    public function test_remote_unban_ip_restart_service_and_ssl_expiring_alert(): void
+    {
+        Http::fake([
+            'https://hooks.example.test/ssl' => Http::response(['ok' => true], 200),
+        ]);
+
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+        $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'web-edge-02',
+            'ip_address' => '10.10.3.20',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh', 'nginx'],
+            'allowed_ports' => [22, 443],
+        ]);
+
+        // Viewer forbidden
+        $this->actingAs($viewer, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/unban-ip", ['ip' => '203.0.113.99'])
+            ->assertStatus(403);
+
+        // Unmonitored service rejected
+        $this->actingAs($operator, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/restart-service", ['service' => 'redis'])
+            ->assertStatus(422);
+
+        // Operator queues unban-ip & restart-service
+        $this->actingAs($operator, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/unban-ip", ['ip' => '203.0.113.99'])
+            ->assertCreated()
+            ->assertJsonPath('data.command_type', 'unban_ip');
+
+        $this->actingAs($operator, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/restart-service", ['service' => 'nginx'])
+            ->assertCreated()
+            ->assertJsonPath('data.command_type', 'restart_service')
+            ->assertJsonPath('data.target_value', 'nginx');
+
+        // Agent receives both pending commands on ingest
+        $this->withHeaders([
+            'Authorization' => 'Bearer '.$keyPair['plain'],
+        ])->postJson('/api/v1/agent/ingest', [
+            'metrics' => [
+                'cpu_usage' => 15.0,
+                'ram_usage' => 30.0,
+                'disk_usage' => 25.0,
+                'load_average' => '0.10, 0.12, 0.15',
+                'services' => ['ssh' => 'active', 'nginx' => 'inactive'],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 0,
+                'top_attacker_ips' => [],
+                'fail2ban_banned_count' => 0,
+                'open_ports' => [22, 443],
+                'modified_files' => [],
+            ],
+        ])->assertOk()
+            ->assertJsonCount(2, 'pending_commands');
+
+        // SSL expiring soon rule evaluation
+        $target = NetworkTarget::query()->create([
+            'server_id' => $server->id,
+            'name' => 'Portal HTTPS',
+            'probe_type' => 'http',
+            'target_host' => 'https://portal.example.test',
+            'interval_seconds' => 60,
+            'timeout_ms' => 3000,
+            'latency_threshold_ms' => 500,
+            'is_active' => true,
+        ]);
+
+        AlertRule::query()->create([
+            'server_id' => $server->id,
+            'name' => 'SSL < 14d',
+            'metric_type' => 'ssl_expiring_soon',
+            'operator' => '<=',
+            'threshold' => 14,
+            'duration_minutes' => 1,
+            'severity' => 'high',
+            'channel_type' => 'webhook',
+            'webhook_url' => 'https://hooks.example.test/ssl',
+            'cooldown_minutes' => 15,
+            'is_active' => true,
+        ]);
+
+        $probeLog = NetworkProbeLog::query()->create([
+            'network_target_id' => $target->id,
+            'status' => 'up',
+            'latency_ms' => 42.5,
+            'packet_loss' => 0,
+            'http_status_code' => 200,
+            'ssl_days_remaining' => 5,
+            'checked_at' => now(),
+        ]);
+
+        $triggered = app(\App\Services\AlertEvaluatorService::class)->evaluateNetworkTarget($target, $probeLog);
+        $this->assertEquals(1, $triggered);
+
+        $this->assertDatabaseHas('alert_logs', [
+            'server_id' => $server->id,
+            'metric_type' => 'ssl_expiring_soon',
             'status' => 'sent',
         ]);
     }

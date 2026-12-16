@@ -629,26 +629,47 @@ def collect_top_processes() -> list[dict[str, Any]]:
     return []
 
 
+def _is_valid_service_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,49}", name))
+
+
 def execute_mitigation_command(cmd: dict[str, Any]) -> tuple[str, str]:
     cmd_type = str(cmd.get("command_type", ""))
     target = str(cmd.get("target_value", "")).strip()
 
-    if cmd_type not in ("ban_ip", "unban_ip") or not _is_valid_ip(target):
-        return "failed", f"Rejected invalid mitigation command: {cmd_type} ({target})"
+    if cmd_type in ("ban_ip", "unban_ip"):
+        if not _is_valid_ip(target):
+            return "failed", f"Rejected invalid IP for {cmd_type}: {target}"
 
-    if cmd_type == "ban_ip":
-        rc, out = run_cmd(["fail2ban-client", "set", "sshd", "banip", target], timeout=3.0)
+        if cmd_type == "ban_ip":
+            rc, out = run_cmd(["fail2ban-client", "set", "sshd", "banip", target], timeout=3.0)
+            if rc == 0:
+                return "executed", f"fail2ban banned {target}: {out.strip()}"
+            u_rc, u_out = run_cmd(["ufw", "deny", "from", target, "to", "any"], timeout=3.0)
+            if u_rc == 0:
+                return "executed", f"ufw denied {target}: {u_out.strip()}"
+            return "failed", f"Both fail2ban and ufw failed for {target}: {out.strip() or u_out.strip()}"
+
+        rc, out = run_cmd(["fail2ban-client", "set", "sshd", "unbanip", target], timeout=3.0)
         if rc == 0:
-            return "completed", f"fail2ban banned {target}: {out.strip()}"
-        u_rc, u_out = run_cmd(["ufw", "deny", "from", target, "to", "any"], timeout=3.0)
+            return "executed", f"fail2ban unbanned {target}: {out.strip()}"
+        u_rc, u_out = run_cmd(["ufw", "delete", "deny", "from", target, "to", "any"], timeout=3.0)
         if u_rc == 0:
-            return "completed", f"ufw denied {target}: {u_out.strip()}"
-        return "failed", f"Both fail2ban and ufw failed for {target}: {out.strip() or u_out.strip()}"
+            return "executed", f"ufw removed deny rule for {target}: {u_out.strip()}"
+        return "failed", f"Unban failed for {target}: {out.strip() or u_out.strip()}"
 
-    rc, out = run_cmd(["fail2ban-client", "set", "sshd", "unbanip", target], timeout=3.0)
-    if rc == 0:
-        return "completed", f"fail2ban unbanned {target}: {out.strip()}"
-    return "failed", f"Unban failed for {target}: {out.strip()}"
+    if cmd_type == "restart_service":
+        if not _is_valid_service_name(target):
+            return "failed", f"Rejected invalid service name: {target}"
+        rc, out = run_cmd(["systemctl", "restart", target], timeout=10.0)
+        if rc == 0:
+            return "executed", f"systemctl restarted {target}"
+        s_rc, s_out = run_cmd(["service", target, "restart"], timeout=10.0)
+        if s_rc == 0:
+            return "executed", f"service restarted {target}: {s_out.strip()}"
+        return "failed", f"Failed to restart {target}: {out.strip() or s_out.strip()}"
+
+    return "failed", f"Rejected unknown mitigation command: {cmd_type}"
 
 
 def ack_command(cfg: dict[str, Any], command_id: int, status: str, output: str) -> None:
