@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ClipboardList, Search } from "lucide-react";
+import { ClipboardList, Download, Search } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/format";
 import { useAuth } from "@/lib/auth-context";
@@ -54,13 +54,49 @@ export default function AuditLogPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-[#0f172a]">
-          Operator Audit Log
-        </h1>
-        <p className="mt-0.5 text-xs text-[#3f4a5a]">
-          Complete activity trail of logins, server provisioning, key rotations, RBAC changes, and alert rules.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-[#0f172a]">
+            Operator Audit Log
+          </h1>
+          <p className="mt-0.5 text-xs text-[#3f4a5a]">
+            Complete activity trail of logins, server provisioning, key rotations, RBAC changes, and alert rules.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              void api.exportActivityLogs(
+                {
+                  action: actionFilter || undefined,
+                  search: search.trim() || undefined,
+                },
+                "csv"
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#d1d5db] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0f172a] hover:bg-[#f9fafb]"
+          >
+            <Download className="h-3.5 w-3.5 text-[#3f4a5a]" aria-hidden="true" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void api.exportActivityLogs(
+                {
+                  action: actionFilter || undefined,
+                  search: search.trim() || undefined,
+                },
+                "json"
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#d1d5db] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0f172a] hover:bg-[#f9fafb]"
+          >
+            <Download className="h-3.5 w-3.5 text-[#3f4a5a]" aria-hidden="true" />
+            Export JSON
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

@@ -39,6 +39,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/servers/{server}', [ServerController::class, 'show']);
         Route::get('/servers/{server}/metrics', [ServerController::class, 'metrics']);
         Route::get('/security-events', [SecurityEventController::class, 'index']);
+        Route::get('/security-events/export', [SecurityEventController::class, 'export']);
         Route::get('/alert-rules', [AlertRuleController::class, 'index']);
         Route::get('/alert-logs', [AlertRuleController::class, 'logs']);
         Route::get('/network/overview', [NetworkController::class, 'overview']);
@@ -75,6 +76,7 @@ Route::prefix('v1')->group(function (): void {
             Route::patch('/users/{user}', [UserController::class, 'update']);
             Route::delete('/users/{user}', [UserController::class, 'destroy']);
             Route::get('/activity-logs', [ActivityLogController::class, 'index']);
+            Route::get('/activity-logs/export', [ActivityLogController::class, 'export']);
         });
     });
 });

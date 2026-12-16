@@ -5,12 +5,92 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\SecurityEvent;
 use App\Services\ActivityLogger;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class SecurityEventController extends Controller
 {
     public function index(Request $request): JsonResponse
+    {
+        $query = $this->buildFilteredQuery($request);
+
+        $pageSize = min(100, max(5, (int) $request->query('pageSize', 25)));
+        $paginator = $query->latest('created_at')->paginate($pageSize);
+
+        return response()->json([
+            'data' => $paginator->items(),
+            'pagination' => [
+                'page' => $paginator->currentPage(),
+                'pageSize' => $paginator->perPage(),
+                'totalItems' => $paginator->total(),
+                'totalPages' => $paginator->lastPage(),
+            ],
+        ]);
+    }
+
+    public function export(Request $request): StreamedResponse|JsonResponse
+    {
+        $format = strtolower((string) $request->query('format', 'csv'));
+        $events = $this->buildFilteredQuery($request)
+            ->latest('created_at')
+            ->limit(2000)
+            ->get();
+
+        $filename = 'sentinelpulse-security-events-'.now()->format('Ymd-His');
+
+        if ($format === 'json') {
+            return response()->json([
+                'exported_at' => now()->toIso8601String(),
+                'count' => $events->count(),
+                'data' => $events,
+            ], 200, [
+                'Content-Disposition' => "attachment; filename=\"{$filename}.json\"",
+            ]);
+        }
+
+        return response()->streamDownload(function () use ($events): void {
+            $handle = fopen('php://output', 'w');
+            if ($handle === false) {
+                return;
+            }
+            fputcsv($handle, [
+                'ID',
+                'Created At',
+                'Server',
+                'Server IP',
+                'Severity',
+                'Event Type',
+                'Source IP',
+                'Summary',
+                'Resolved',
+                'Resolved At',
+            ]);
+            foreach ($events as $ev) {
+                fputcsv($handle, [
+                    $ev->id,
+                    $ev->created_at?->toIso8601String() ?? '',
+                    $ev->server?->name ?? '',
+                    $ev->server?->ip_address ?? '',
+                    $ev->severity,
+                    $ev->event_type,
+                    $ev->source_ip ?? '',
+                    $ev->summary,
+                    $ev->is_resolved ? 'yes' : 'no',
+                    $ev->resolved_at?->toIso8601String() ?? '',
+                ]);
+            }
+            fclose($handle);
+        }, "{$filename}.csv", [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
+    /**
+     * @return Builder<SecurityEvent>
+     */
+    private function buildFilteredQuery(Request $request): Builder
     {
         $query = SecurityEvent::query()
             ->with('server:id,name,hostname,ip_address,status');
@@ -43,18 +123,7 @@ class SecurityEventController extends Controller
             });
         }
 
-        $pageSize = min(100, max(5, (int) $request->query('pageSize', 25)));
-        $paginator = $query->latest('created_at')->paginate($pageSize);
-
-        return response()->json([
-            'data' => $paginator->items(),
-            'pagination' => [
-                'page' => $paginator->currentPage(),
-                'pageSize' => $paginator->perPage(),
-                'totalItems' => $paginator->total(),
-                'totalPages' => $paginator->lastPage(),
-            ],
-        ]);
+        return $query;
     }
 
     public function resolve(Request $request, SecurityEvent $securityEvent): JsonResponse

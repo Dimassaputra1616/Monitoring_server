@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, ChevronDown, ChevronRight, Search, ShieldBan } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Download, Search, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type { SecurityEventItem } from "@/lib/types";
@@ -75,13 +75,53 @@ export default function SecurityPulsePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight text-[#111827]">
-          Security Events
-        </h1>
-        <p className="text-xs text-[#3f4a5a]">
-          SSH brute-force tracking, unauthorized open ports, SHA-256 FIM alerts, and Fail2ban bans.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-[#111827]">
+            Security Events
+          </h1>
+          <p className="text-xs text-[#3f4a5a]">
+            SSH brute-force tracking, unauthorized open ports, SHA-256 FIM alerts, and Fail2ban bans.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              void api.exportSecurityEvents(
+                {
+                  severity: severity || undefined,
+                  event_type: eventType || undefined,
+                  resolved: resolvedFilter,
+                  search: search.trim() || undefined,
+                },
+                "csv"
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#d0d5dd] bg-white px-2.5 py-1.5 text-xs font-medium text-[#111827] hover:bg-[#f9fafb]"
+          >
+            <Download className="h-3.5 w-3.5 text-[#3f4a5a]" aria-hidden="true" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void api.exportSecurityEvents(
+                {
+                  severity: severity || undefined,
+                  event_type: eventType || undefined,
+                  resolved: resolvedFilter,
+                  search: search.trim() || undefined,
+                },
+                "json"
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#d0d5dd] bg-white px-2.5 py-1.5 text-xs font-medium text-[#111827] hover:bg-[#f9fafb]"
+          >
+            <Download className="h-3.5 w-3.5 text-[#3f4a5a]" aria-hidden="true" />
+            Export JSON
+          </button>
+        </div>
       </div>
 
       {banNotice && (

@@ -784,4 +784,69 @@ class SentinelPulseApiTest extends TestCase
             'status' => 'sent',
         ]);
     }
+
+    public function test_security_events_and_activity_logs_export_csv_and_json(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'export-node-01',
+            'ip_address' => '10.10.4.10',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'critical',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        SecurityEvent::query()->create([
+            'server_id' => $server->id,
+            'event_type' => 'ssh_bruteforce',
+            'severity' => 'critical',
+            'source_ip' => '198.51.100.77',
+            'summary' => '25 failed SSH logins',
+            'is_resolved' => false,
+            'created_at' => now(),
+        ]);
+
+        // Security events export (CSV + JSON)
+        $csvRes = $this->actingAs($operator, 'sanctum')
+            ->get('/api/v1/security-events/export?format=csv')
+            ->assertOk();
+        $this->assertStringContainsString('text/csv', (string) $csvRes->headers->get('content-type'));
+        $this->assertStringContainsString('198.51.100.77', $csvRes->streamedContent());
+
+        $this->actingAs($operator, 'sanctum')
+            ->getJson('/api/v1/security-events/export?format=json')
+            ->assertOk()
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('data.0.source_ip', '198.51.100.77');
+
+        // Activity logs export is admin-only
+        $this->actingAs($operator, 'sanctum')
+            ->getJson('/api/v1/activity-logs/export?format=json')
+            ->assertStatus(403);
+
+        // Trigger one activity log via user creation
+        $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/v1/users', [
+                'name' => 'Audit Target',
+                'email' => 'audit-target@sentinelpulse.local',
+                'role' => User::ROLE_VIEWER,
+                'password' => 'AuditPass123!',
+            ])
+            ->assertCreated();
+
+        $auditCsv = $this->actingAs($admin, 'sanctum')
+            ->get('/api/v1/activity-logs/export?format=csv')
+            ->assertOk();
+        $this->assertStringContainsString('user.created', $auditCsv->streamedContent());
+
+        $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/v1/activity-logs/export?format=json')
+            ->assertOk()
+            ->assertJsonPath('count', 1);
+    }
 }

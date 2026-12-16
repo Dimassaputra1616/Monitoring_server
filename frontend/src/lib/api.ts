@@ -361,4 +361,58 @@ export const api = {
     qs.set("pageSize", "25");
     return request<PaginatedResponse<ActivityLogItem>>(`/activity-logs?${qs.toString()}`);
   },
+
+  async exportSecurityEvents(
+    params: {
+      severity?: string;
+      event_type?: string;
+      resolved?: string;
+      server_id?: string;
+      search?: string;
+    },
+    format: "csv" | "json"
+  ) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    });
+    qs.set("format", format);
+    return downloadExport(`/security-events/export?${qs.toString()}`, `sentinelpulse-security-events.${format}`);
+  },
+
+  async exportActivityLogs(
+    params: { action?: string; search?: string },
+    format: "csv" | "json"
+  ) {
+    const qs = new URLSearchParams();
+    if (params.action) qs.set("action", params.action);
+    if (params.search) qs.set("search", params.search);
+    qs.set("format", format);
+    return downloadExport(`/activity-logs/export?${qs.toString()}`, `sentinelpulse-audit-logs.${format}`);
+  },
 };
+
+async function downloadExport(path: string, fallbackFilename: string): Promise<void> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(`${API_BASE_URL}${path}`, { headers });
+  if (!response.ok) {
+    throw new ApiClientError(`Export gagal (HTTP ${response.status})`, response.status);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
