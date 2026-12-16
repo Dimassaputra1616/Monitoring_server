@@ -550,6 +550,134 @@ def collect_tcp_states() -> dict[str, int]:
     return {"established": 0, "time_wait": 0, "syn_recv": 0, "listen": 0}
 
 
+def parse_docker_stats(ps_output: str, stats_output: str) -> list[dict[str, Any]]:
+    stats_map: dict[str, dict[str, str]] = {}
+    for line in stats_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+            name = str(item.get("Name", "")).lstrip("/")
+            if name:
+                stats_map[name] = {
+                    "cpu_pct": str(item.get("CPUPerc", "0.00%")),
+                    "mem_usage": str(item.get("MemUsage", "0B / 0B")),
+                    "mem_pct": str(item.get("MemPerc", "0.00%")),
+                }
+        except json.JSONDecodeError:
+            continue
+
+    containers: list[dict[str, Any]] = []
+    for line in ps_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+            name = str(item.get("Names", "")).lstrip("/")
+            if not name:
+                continue
+            stat = stats_map.get(name, {})
+            containers.append({
+                "id": str(item.get("ID", ""))[:12],
+                "name": name,
+                "image": str(item.get("Image", "")),
+                "state": str(item.get("State", "unknown")).lower(),
+                "status": str(item.get("Status", "")),
+                "cpu_pct": stat.get("cpu_pct", "0.00%"),
+                "mem_usage": stat.get("mem_usage", "—"),
+                "mem_pct": stat.get("mem_pct", "0.00%"),
+            })
+        except json.JSONDecodeError:
+            continue
+    return containers[:25]
+
+
+def collect_docker_containers() -> list[dict[str, Any]]:
+    ps_rc, ps_out = run_cmd(["docker", "ps", "-a", "--format", "{{json .}}"], timeout=3.0)
+    if ps_rc != 0 or not ps_out.strip():
+        return []
+    st_rc, st_out = run_cmd(["docker", "stats", "--no-stream", "--format", "{{json .}}"], timeout=4.0)
+    return parse_docker_stats(ps_out, st_out if st_rc == 0 else "")
+
+
+def parse_top_processes(ps_output: str, limit: int = 5) -> list[dict[str, Any]]:
+    procs: list[dict[str, Any]] = []
+    for line in ps_output.splitlines()[1:]:
+        cols = line.strip().split(None, 3)
+        if len(cols) < 4:
+            continue
+        try:
+            procs.append({
+                "pid": int(cols[0]),
+                "cpu_pct": float(cols[1]),
+                "mem_pct": float(cols[2]),
+                "command": cols[3][:80],
+            })
+        except ValueError:
+            continue
+        if len(procs) >= limit:
+            break
+    return procs
+
+
+def collect_top_processes() -> list[dict[str, Any]]:
+    rc, out = run_cmd(["ps", "-eo", "pid,%cpu,%mem,comm", "--sort=-%cpu"], timeout=2.0)
+    if rc == 0 and out:
+        return parse_top_processes(out)
+    return []
+
+
+def execute_mitigation_command(cmd: dict[str, Any]) -> tuple[str, str]:
+    cmd_type = str(cmd.get("command_type", ""))
+    target = str(cmd.get("target_value", "")).strip()
+
+    if cmd_type not in ("ban_ip", "unban_ip") or not _is_valid_ip(target):
+        return "failed", f"Rejected invalid mitigation command: {cmd_type} ({target})"
+
+    if cmd_type == "ban_ip":
+        rc, out = run_cmd(["fail2ban-client", "set", "sshd", "banip", target], timeout=3.0)
+        if rc == 0:
+            return "completed", f"fail2ban banned {target}: {out.strip()}"
+        u_rc, u_out = run_cmd(["ufw", "deny", "from", target, "to", "any"], timeout=3.0)
+        if u_rc == 0:
+            return "completed", f"ufw denied {target}: {u_out.strip()}"
+        return "failed", f"Both fail2ban and ufw failed for {target}: {out.strip() or u_out.strip()}"
+
+    rc, out = run_cmd(["fail2ban-client", "set", "sshd", "unbanip", target], timeout=3.0)
+    if rc == 0:
+        return "completed", f"fail2ban unbanned {target}: {out.strip()}"
+    return "failed", f"Unban failed for {target}: {out.strip()}"
+
+
+def ack_command(cfg: dict[str, Any], command_id: int, status: str, output: str) -> None:
+    api_url = cfg["api_url"].rstrip("/")
+    base = api_url[:-len("/api/v1/agent/ingest")] if api_url.endswith("/api/v1/agent/ingest") else api_url
+    endpoint = f"{base}/api/v1/agent/commands/{command_id}/ack"
+    body = json.dumps({"status": status, "output": output[:1000]}).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {cfg['api_key']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": f"SentinelPulse-Agent/{AGENT_VERSION}",
+        },
+    )
+    context = ssl.create_default_context()
+    if not cfg.get("verify_tls", True):
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, timeout=5, context=context):
+            pass
+    except (urllib.error.HTTPError, urllib.error.URLError):
+        pass
+
+
 def compute_sha256(file_path: Path) -> str | None:
     try:
         digest = hashlib.sha256()
@@ -644,6 +772,8 @@ def build_payload(cfg: dict[str, Any], init_baseline: bool = False) -> dict[str,
     )
     net_stats = collect_network_interfaces(state_dir=cfg["state_dir"])
     tcp_stats = collect_tcp_states()
+    containers = collect_docker_containers()
+    top_processes = collect_top_processes()
 
     payload: dict[str, Any] = {
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -661,6 +791,8 @@ def build_payload(cfg: dict[str, Any], init_baseline: bool = False) -> dict[str,
             "disk_used_gb": disk["disk_used_gb"],
             "load_average": load_avg,
             "services": services,
+            "containers": containers,
+            "top_processes": top_processes,
         },
         "network": {
             "rx_kbps": net_stats["rx_kbps"],
@@ -747,6 +879,14 @@ def main(argv: list[str] | None = None) -> int:
 
     status_code, response_body = send_payload(cfg, payload)
     if 200 <= status_code < 300:
+        try:
+            resp_json = json.loads(response_body)
+            for cmd in resp_json.get("pending_commands", []):
+                if isinstance(cmd, dict) and "id" in cmd:
+                    cmd_status, cmd_out = execute_mitigation_command(cmd)
+                    ack_command(cfg, int(cmd["id"]), cmd_status, cmd_out)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
         return 0
 
     print(f"SentinelPulse ingest failed (HTTP {status_code}): {response_body}", file=sys.stderr)

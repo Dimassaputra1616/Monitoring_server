@@ -97,6 +97,25 @@ SYN-RECV   0      0      10.0.0.5:443        185.220.101.4:33211
         self.assertEqual(tcp["syn_recv"], 1)
         self.assertEqual(tcp["listen"], 1)
 
+    def test_parse_docker_stats_and_top_processes(self) -> None:
+        ps_out = '{"ID":"abc123def456","Image":"postgres:16-alpine","Names":"sp-postgres","State":"running","Status":"Up 3 days"}\n'
+        stats_out = '{"Name":"sp-postgres","CPUPerc":"1.45%","MemUsage":"120MiB / 2GiB","MemPerc":"5.86%"}\n'
+        containers = agent.parse_docker_stats(ps_out, stats_out)
+        self.assertEqual(len(containers), 1)
+        self.assertEqual(containers[0]["name"], "sp-postgres")
+        self.assertEqual(containers[0]["state"], "running")
+        self.assertEqual(containers[0]["cpu_pct"], "1.45%")
+
+        proc_out = """  PID %CPU %MEM COMMAND
+ 1024 34.2  4.1 php8.4
+ 2048 12.8  2.5 node
+"""
+        procs = agent.parse_top_processes(proc_out)
+        self.assertEqual(len(procs), 2)
+        self.assertEqual(procs[0]["pid"], 1024)
+        self.assertEqual(procs[0]["command"], "php8.4")
+        self.assertEqual(procs[0]["cpu_pct"], 34.2)
+
 
 if __name__ == "__main__":
     unittest.main()

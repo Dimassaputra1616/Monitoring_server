@@ -23,6 +23,8 @@ class AlertRuleController extends Controller
         'server_offline',
         'new_open_port',
         'file_modified',
+        'network_target_down',
+        'network_latency_high',
     ];
 
     public function index(): JsonResponse

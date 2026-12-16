@@ -21,6 +21,8 @@ Route::prefix('v1')->group(function (): void {
     // Agent Telemetry Ingestion (SHA-256 Bearer Key + 5 req/min per server key)
     Route::post('/agent/ingest', [AgentIngestController::class, 'ingest'])
         ->middleware(AuthenticateServerAgent::class);
+    Route::post('/agent/commands/{command}/ack', [AgentIngestController::class, 'ackCommand'])
+        ->middleware(AuthenticateServerAgent::class);
 
     // Authenticated Command Center Endpoints (Laravel Sanctum)
     Route::middleware('auth:sanctum')->group(function (): void {
@@ -49,6 +51,7 @@ Route::prefix('v1')->group(function (): void {
             Route::patch('/servers/{server}', [ServerController::class, 'update']);
             Route::delete('/servers/{server}', [ServerController::class, 'destroy']);
             Route::post('/servers/{server}/rotate-key', [ServerController::class, 'rotateKey']);
+            Route::post('/servers/{server}/commands/ban-ip', [ServerController::class, 'banIp']);
 
             Route::patch('/security-events/{securityEvent}/resolve', [SecurityEventController::class, 'resolve']);
 

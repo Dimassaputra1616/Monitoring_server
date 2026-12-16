@@ -3,10 +3,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, CheckCircle2, KeyRound, Pencil, RefreshCw, ShieldAlert } from "lucide-react";
+import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, ShieldAlert, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type {
+  AgentCommandItem,
   ProvisioningInfo,
   SecurityEventItem,
   ServerMetricsResponse,
@@ -28,8 +29,10 @@ export default function ServerDetailPage() {
 
   const [server, setServer] = useState<ServerNode | null>(null);
   const [events, setEvents] = useState<SecurityEventItem[]>([]);
+  const [commands, setCommands] = useState<AgentCommandItem[]>([]);
   const [metricsData, setMetricsData] = useState<ServerMetricsResponse | null>(null);
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
+  const [chartMode, setChartMode] = useState<"resources" | "network">("resources");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingOpen, setEditingOpen] = useState(false);
@@ -49,6 +52,7 @@ export default function ServerDetailPage() {
       ]);
       setServer(srvRes.data);
       setEvents(srvRes.recent_security_events);
+      setCommands(srvRes.recent_commands ?? []);
       setMetricsData(metRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal memuat detail server.");
@@ -192,29 +196,52 @@ export default function ServerDetailPage() {
               </p>
             )}
           </div>
-          <div
-            className="inline-flex rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-0.5"
-            role="group"
-            aria-label="Select time range"
-          >
-            {(["1h", "24h", "7d"] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRange(r)}
-                className={`rounded px-2.5 py-1 font-mono text-xs ${
-                  range === r
-                    ? "bg-white font-semibold text-[#111827] shadow-2xs"
-                    : "text-[#3f4a5a] hover:text-[#111827]"
-                }`}
-              >
-                {r.toUpperCase()}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-0.5"
+              role="group"
+              aria-label="Select chart mode"
+            >
+              {(["resources", "network"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setChartMode(m)}
+                  className={`rounded px-2.5 py-1 text-xs capitalize transition-colors ${
+                    chartMode === m
+                      ? "bg-white font-semibold text-[#111827] shadow-2xs"
+                      : "text-[#3f4a5a] hover:text-[#111827]"
+                  }`}
+                >
+                  {m === "network" ? "Traffic" : "Resources"}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className="inline-flex rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-0.5"
+              role="group"
+              aria-label="Select time range"
+            >
+              {(["1h", "24h", "7d"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRange(r)}
+                  className={`rounded px-2.5 py-1 font-mono text-xs ${
+                    range === r
+                      ? "bg-white font-semibold text-[#111827] shadow-2xs"
+                      : "text-[#3f4a5a] hover:text-[#111827]"
+                  }`}
+                >
+                  {r.toUpperCase()}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <TelemetryChart series={metricsData?.series || []} range={range} />
+        <TelemetryChart series={metricsData?.series || []} range={range} mode={chartMode} />
       </section>
 
       {/* Systemd Services & Security Posture */}
@@ -315,6 +342,165 @@ export default function ServerDetailPage() {
           </div>
         </section>
       </div>
+
+      {/* Docker Containers & Top Processes */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="rounded-lg border border-[#e4e7ec] bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+              <Box className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+              Docker Containers
+            </h2>
+            <span className="font-mono text-[11px] text-[#3f4a5a]">
+              {server.latest_containers?.length ?? 0} running
+            </span>
+          </div>
+          {!server.latest_containers || server.latest_containers.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+              No active Docker containers reported on this node.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#e4e7ec] text-[11px] font-medium uppercase tracking-wider text-[#3f4a5a]">
+                    <th className="py-2 pr-3">Container</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3 text-right">CPU</th>
+                    <th className="py-2 text-right">Memory</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e4e7ec]">
+                  {server.latest_containers.map((container, idx) => (
+                    <tr key={`${container.id ?? container.name}-${idx}`}>
+                      <td className="py-2 pr-3">
+                        <div className="font-mono font-medium text-[#111827]">{container.name}</div>
+                        {container.image && (
+                          <div className="font-mono text-[11px] text-[#3f4a5a] truncate max-w-[200px]">
+                            {container.image}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#334155]">
+                        {container.status || "running"}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono text-[#111827]">
+                        {container.cpu_percent.toFixed(1)}%
+                      </td>
+                      <td className="py-2 text-right font-mono text-[#334155]">
+                        {container.mem_usage || `${container.mem_percent.toFixed(1)}%`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-lg border border-[#e4e7ec] bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+              <Cpu className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+              Top Processes (CPU)
+            </h2>
+            <span className="font-mono text-[11px] text-[#3f4a5a]">
+              Top {server.latest_processes?.length ?? 0}
+            </span>
+          </div>
+          {!server.latest_processes || server.latest_processes.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+              No process telemetry reported yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#e4e7ec] text-[11px] font-medium uppercase tracking-wider text-[#3f4a5a]">
+                    <th className="py-2 pr-3">PID / User</th>
+                    <th className="py-2 pr-3">Command</th>
+                    <th className="py-2 pr-3 text-right">CPU</th>
+                    <th className="py-2 text-right">MEM</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e4e7ec]">
+                  {server.latest_processes.map((proc, idx) => (
+                    <tr key={`${proc.pid ?? idx}-${proc.command}`}>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#334155] whitespace-nowrap">
+                        {proc.pid ?? "-"} · {proc.user || "root"}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#111827] truncate max-w-[220px]">
+                        {proc.command}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono font-medium text-[#111827]">
+                        {proc.cpu_percent.toFixed(1)}%
+                      </td>
+                      <td className="py-2 text-right font-mono text-[#334155]">
+                        {proc.mem_percent.toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Remote Mitigation Commands */}
+      <section className="rounded-lg border border-[#e4e7ec] bg-white">
+        <div className="flex items-center justify-between border-b border-[#e4e7ec] px-4 py-3">
+          <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+            <ShieldBan className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+            Remote Mitigation History
+          </h2>
+          <span className="font-mono text-[11px] text-[#3f4a5a]">
+            {commands.length} recent commands
+          </span>
+        </div>
+        {commands.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#3f4a5a]">
+            No remote mitigation commands issued for this node.
+          </div>
+        ) : (
+          <ul role="list" className="divide-y divide-[#e4e7ec]">
+            {commands.map((cmd) => (
+              <li key={cmd.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded border border-[#e4e7ec] bg-[#f9fafb] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#111827]">
+                      {cmd.command_type}
+                    </span>
+                    <span className="font-mono text-xs font-medium text-amber-700">
+                      {cmd.target_value}
+                    </span>
+                    {cmd.issuer && (
+                      <span className="text-xs text-[#3f4a5a]">by {cmd.issuer.name}</span>
+                    )}
+                    <span className="font-mono text-[11px] text-[#3f4a5a]">
+                      · {formatRelativeTime(cmd.created_at)}
+                    </span>
+                  </div>
+                  {cmd.output && (
+                    <p className="font-mono text-[11px] text-[#334155]">{cmd.output}</p>
+                  )}
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium uppercase ${
+                    cmd.status === "executed"
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : cmd.status === "failed"
+                        ? "bg-rose-50 text-rose-700 border border-rose-200"
+                        : "bg-[#f9fafb] text-[#334155] border border-[#e4e7ec]"
+                  }`}
+                >
+                  {cmd.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {/* Node Security Events */}
       <section className="rounded-lg border border-[#e4e7ec] bg-white">

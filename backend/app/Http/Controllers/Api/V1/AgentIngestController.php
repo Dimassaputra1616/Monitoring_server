@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\AgentCommand;
 use App\Models\Server;
 use App\Services\AgentIngestionService;
 use Illuminate\Http\JsonResponse;
@@ -25,6 +26,20 @@ class AgentIngestController extends Controller
             'metrics.load_average' => ['required', 'string', 'max:30'],
             'metrics.services' => ['required', 'array'],
             'metrics.services.*' => ['string', 'max:30'],
+            'metrics.containers' => ['nullable', 'array', 'max:50'],
+            'metrics.containers.*.id' => ['nullable', 'string', 'max:64'],
+            'metrics.containers.*.name' => ['required_with:metrics.containers', 'string', 'max:128'],
+            'metrics.containers.*.image' => ['nullable', 'string', 'max:200'],
+            'metrics.containers.*.status' => ['nullable', 'string', 'max:80'],
+            'metrics.containers.*.cpu_percent' => ['nullable', 'numeric', 'min:0'],
+            'metrics.containers.*.mem_percent' => ['nullable', 'numeric', 'min:0'],
+            'metrics.containers.*.mem_usage' => ['nullable', 'string', 'max:64'],
+            'metrics.top_processes' => ['nullable', 'array', 'max:20'],
+            'metrics.top_processes.*.pid' => ['nullable', 'integer', 'min:1'],
+            'metrics.top_processes.*.user' => ['nullable', 'string', 'max:64'],
+            'metrics.top_processes.*.cpu_percent' => ['nullable', 'numeric', 'min:0'],
+            'metrics.top_processes.*.mem_percent' => ['nullable', 'numeric', 'min:0'],
+            'metrics.top_processes.*.command' => ['required_with:metrics.top_processes', 'string', 'max:200'],
             'network' => ['nullable', 'array'],
             'network.rx_kbps' => ['nullable', 'numeric', 'min:0'],
             'network.tx_kbps' => ['nullable', 'numeric', 'min:0'],
@@ -54,9 +69,56 @@ class AgentIngestController extends Controller
 
         $result = $ingestionService->ingest($server, $validated, $request->ip());
 
+        $pendingCommands = AgentCommand::query()
+            ->where('server_id', $server->id)
+            ->where('status', 'pending')
+            ->orderBy('created_at')
+            ->limit(10)
+            ->get();
+
+        if ($pendingCommands->isNotEmpty()) {
+            AgentCommand::query()
+                ->whereIn('id', $pendingCommands->pluck('id'))
+                ->update([
+                    'status' => 'dispatched',
+                    'dispatched_at' => now(),
+                ]);
+        }
+
         return response()->json([
             'status' => 'ok',
             'alerts_triggered' => $result['alerts_triggered'],
+            'pending_commands' => $pendingCommands->map(fn (AgentCommand $command): array => [
+                'id' => $command->id,
+                'command_type' => $command->command_type,
+                'target_value' => $command->target_value,
+            ])->values(),
+        ]);
+    }
+
+    public function ackCommand(Request $request, AgentCommand $command): JsonResponse
+    {
+        /** @var Server $server */
+        $server = $request->attributes->get('agent_server');
+
+        if ($command->server_id !== $server->id) {
+            return response()->json(['message' => 'Command does not belong to this server.'], Response::HTTP_FORBIDDEN);
+        }
+
+        $validated = $request->validate([
+            'status' => ['required', 'string', 'in:executed,failed'],
+            'output' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $command->update([
+            'status' => $validated['status'],
+            'output' => $validated['output'] ?? null,
+            'executed_at' => now(),
+        ]);
+
+        return response()->json([
+            'status' => 'ok',
+            'command' => $command,
         ]);
     }
 

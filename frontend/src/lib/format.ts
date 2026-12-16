@@ -73,6 +73,10 @@ export function getMetricTypeLabel(type: AlertMetricType | string): string {
       return "Unauthorized Open Port";
     case "file_modified":
       return "FIM File Modified";
+    case "network_target_down":
+      return "Network Probe Down";
+    case "network_latency_high":
+      return "Network Latency High (ms)";
     default:
       return type;
   }

@@ -1,5 +1,6 @@
 import type {
   ActivityLogItem,
+  AgentCommandItem,
   AlertLogItem,
   AlertMetricType,
   AlertRuleItem,
@@ -152,8 +153,20 @@ export const api = {
   },
 
   getServer(id: string) {
-    return request<{ data: ServerNode; recent_security_events: SecurityEventItem[] }>(
-      `/servers/${id}`
+    return request<{
+      data: ServerNode;
+      recent_security_events: SecurityEventItem[];
+      recent_commands?: AgentCommandItem[];
+    }>(`/servers/${id}`);
+  },
+
+  banServerIp(serverId: string, ip: string) {
+    return request<{ status: string; data: AgentCommandItem }>(
+      `/servers/${serverId}/commands/ban-ip`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ip }),
+      }
     );
   },
 

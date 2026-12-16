@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Jobs\DispatchWebhookJob;
 use App\Models\AlertLog;
 use App\Models\AlertRule;
 use App\Models\Server;
@@ -24,31 +25,7 @@ class WebhookDispatcherService
         string $metricValue,
         array $context = [],
     ): AlertLog {
-        $payload = [
-            'event' => 'sentinelpulse.alert.triggered',
-            'timestamp' => now()->toIso8601String(),
-            'severity' => $rule->severity,
-            'rule' => [
-                'id' => $rule->id,
-                'name' => $rule->name,
-                'metric_type' => $rule->metric_type,
-                'operator' => $rule->operator,
-                'threshold' => $rule->threshold,
-                'duration_minutes' => $rule->duration_minutes,
-            ],
-            'server' => [
-                'id' => $server->id,
-                'name' => $server->name,
-                'hostname' => $server->hostname,
-                'ip_address' => $server->ip_address,
-                'status' => $server->status,
-            ],
-            'metric_value' => $metricValue,
-            'message' => $message,
-            'text' => $this->formatHumanText($rule, $server, $message, $metricValue),
-            'context' => $context,
-        ];
-
+        $payload = $this->buildPayload($rule, $server, $message, $metricValue, $context);
         $httpBody = $this->prepareChannelBody($rule, $payload);
 
         $status = 'failed';
@@ -90,6 +67,77 @@ class WebhookDispatcherService
             'payload' => $payload,
             'triggered_at' => now(),
         ]);
+    }
+
+    /**
+     * Queue webhook delivery asynchronously via DispatchWebhookJob (or run synchronously under sync queue).
+     *
+     * @param  array<string, mixed>  $context
+     */
+    public function dispatchQueued(
+        AlertRule $rule,
+        Server $server,
+        string $message,
+        string $metricValue,
+        array $context = [],
+    ): bool {
+        if (config('queue.default') === 'sync' && $server->exists) {
+            return $this->dispatch($rule, $server, $message, $metricValue, $context)->status === 'sent';
+        }
+
+        $payload = $this->buildPayload($rule, $server, $message, $metricValue, $context);
+        $httpBody = $this->prepareChannelBody($rule, $payload);
+
+        DispatchWebhookJob::dispatch(
+            alertRuleId: $rule->id,
+            serverId: (string) $server->id,
+            metricType: $rule->metric_type,
+            metricValue: $metricValue,
+            message: $message,
+            webhookUrl: $rule->webhook_url,
+            severity: $rule->severity,
+            payload: $payload,
+            httpBody: $httpBody,
+        );
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    private function buildPayload(
+        AlertRule $rule,
+        Server $server,
+        string $message,
+        string $metricValue,
+        array $context = [],
+    ): array {
+        return [
+            'event' => 'sentinelpulse.alert.triggered',
+            'timestamp' => now()->toIso8601String(),
+            'severity' => $rule->severity,
+            'rule' => [
+                'id' => $rule->id,
+                'name' => $rule->name,
+                'metric_type' => $rule->metric_type,
+                'operator' => $rule->operator,
+                'threshold' => $rule->threshold,
+                'duration_minutes' => $rule->duration_minutes,
+            ],
+            'server' => [
+                'id' => $server->id,
+                'name' => $server->name,
+                'hostname' => $server->hostname,
+                'ip_address' => $server->ip_address,
+                'status' => $server->status,
+            ],
+            'metric_value' => $metricValue,
+            'message' => $message,
+            'text' => $this->formatHumanText($rule, $server, $message, $metricValue),
+            'context' => $context,
+        ];
     }
 
     /**

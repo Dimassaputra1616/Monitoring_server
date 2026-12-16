@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\AgentCommand;
 use App\Models\MetricLog;
 use App\Models\Server;
 use App\Services\ActivityLogger;
@@ -78,10 +79,46 @@ class ServerController extends Controller
             ->limit(15)
             ->get();
 
+        $recentCommands = $server->commands()
+            ->with('issuer:id,name,email')
+            ->latest('created_at')
+            ->limit(15)
+            ->get();
+
         return response()->json([
             'data' => $server,
             'recent_security_events' => $recentEvents,
+            'recent_commands' => $recentCommands,
         ]);
+    }
+
+    public function banIp(Request $request, Server $server): JsonResponse
+    {
+        $validated = $request->validate([
+            'ip' => ['required', 'ip'],
+        ]);
+
+        $command = AgentCommand::query()->create([
+            'server_id' => $server->id,
+            'issued_by_user_id' => $request->user()?->id,
+            'command_type' => 'ban_ip',
+            'target_value' => $validated['ip'],
+            'status' => 'pending',
+        ]);
+
+        ActivityLogger::record(
+            $request,
+            'server.ban_ip_queued',
+            "Queued remote IP ban for {$validated['ip']} on {$server->name}.",
+            'server',
+            $server->id,
+            metadata: ['ip' => $validated['ip'], 'command_id' => $command->id],
+        );
+
+        return response()->json([
+            'status' => 'queued',
+            'data' => $command->load('issuer:id,name,email'),
+        ], 201);
     }
 
     public function update(Request $request, Server $server): JsonResponse

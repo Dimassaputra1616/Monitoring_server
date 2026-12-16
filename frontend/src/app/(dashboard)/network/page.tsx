@@ -56,6 +56,19 @@ function formatKbps(kbps: number): string {
   return `${kbps.toFixed(1)} kbps`;
 }
 
+function buildSmoothLatencyPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const midX = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${midX} ${p0.y.toFixed(1)}, ${midX} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 export default function NetworkMonitoringPage() {
   const { user } = useAuth();
   const canOperate = user?.role === "admin" || user?.role === "operator";
@@ -68,6 +81,7 @@ export default function NetworkMonitoringPage() {
   const [selectedTarget, setSelectedTarget] = useState<NetworkTargetItem | null>(null);
   const [targetLogs, setTargetLogs] = useState<NetworkTargetLogsResponse | null>(null);
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
+  const [latencyHoverIdx, setLatencyHoverIdx] = useState<number | null>(null);
 
   // Create target form state
   const [showForm, setShowForm] = useState(false);
@@ -477,11 +491,11 @@ export default function NetworkMonitoringPage() {
           </div>
 
           {!targetLogs || targetLogs.series.length === 0 ? (
-            <div className="rounded border border-[#e4e7ec] bg-[#f9fafb] p-6 text-center text-xs text-[#3f4a5a]">
+            <div className="rounded-lg border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-6 text-center text-xs text-[#3f4a5a]">
               Belum ada histori probe untuk target ini. Klik tombol &ldquo;Probe&rdquo; untuk menjalankan pengecekan pertama.
             </div>
           ) : (
-            <div className="overflow-hidden rounded-md border border-[#e4e7ec] bg-white p-2">
+            <div className="relative overflow-hidden rounded-lg border border-[#e4e7ec] bg-white p-2">
               {(() => {
                 const pts = targetLogs.series;
                 const maxLat = Math.max(
@@ -489,46 +503,140 @@ export default function NetworkMonitoringPage() {
                   selectedTarget.latency_threshold_ms,
                   ...pts.map((p) => p.latency_ms ?? 0)
                 );
-                const w = 760;
-                const h = 180;
-                const pl = 44;
+                const w = 780;
+                const h = 210;
+                const pl = 48;
                 const pr = 16;
-                const pt = 14;
-                const pb = 24;
+                const pt = 16;
+                const pb = 28;
                 const iw = w - pl - pr;
                 const ih = h - pt - pb;
+                const baselineY = pt + ih;
                 const gx = (i: number) =>
                   pts.length === 1 ? pl + iw / 2 : pl + (i / (pts.length - 1)) * iw;
                 const gy = (val: number) => pt + ih - (Math.min(maxLat, val) / maxLat) * ih;
-                const d = pts
-                  .map((p, i) => `${i === 0 ? "M" : "L"} ${gx(i).toFixed(1)} ${gy(p.latency_ms ?? 0).toFixed(1)}`)
-                  .join(" ");
+                const coords = pts.map((p, i) => ({ x: gx(i), y: gy(p.latency_ms ?? 0) }));
+                const d = buildSmoothLatencyPath(coords);
+                const areaD =
+                  coords.length > 0
+                    ? `${d} L ${coords[coords.length - 1].x.toFixed(1)} ${baselineY} L ${coords[0].x.toFixed(1)} ${baselineY} Z`
+                    : "";
+                const activeHover =
+                  latencyHoverIdx !== null && pts[latencyHoverIdx]
+                    ? pts[latencyHoverIdx]
+                    : null;
 
                 return (
-                  <svg viewBox={`0 0 ${w} ${h}`} className="h-44 w-full">
-                    {[0, Math.round(maxLat / 2), Math.round(maxLat)].map((tick) => (
-                      <g key={tick}>
-                        <line x1={pl} y1={gy(tick)} x2={w - pr} y2={gy(tick)} stroke="#eaecf0" />
-                        <text x={pl - 6} y={gy(tick) + 3} textAnchor="end" className="fill-[#3f4a5a] font-mono text-[10px]">
-                          {tick}ms
-                        </text>
-                      </g>
-                    ))}
-                    <path d={d} fill="none" stroke="#0f172a" strokeWidth={2} />
-                    {[0, pts.length - 1]
-                      .filter((v, i, a) => a.indexOf(v) === i && pts[v])
-                      .map((idx) => (
-                        <text
-                          key={idx}
-                          x={gx(idx)}
-                          y={h - 6}
-                          textAnchor={idx === 0 ? "start" : "end"}
-                          className="fill-[#3f4a5a] font-mono text-[10px]"
-                        >
-                          {formatShortTimestamp(pts[idx].timestamp, range)}
-                        </text>
+                  <>
+                    <svg
+                      viewBox={`0 0 ${w} ${h}`}
+                      className="h-52 w-full select-none"
+                      onMouseLeave={() => setLatencyHoverIdx(null)}
+                    >
+                      <defs>
+                        <linearGradient id="latencyAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0f172a" stopOpacity="0.14" />
+                          <stop offset="100%" stopColor="#0f172a" stopOpacity="0.0" />
+                        </linearGradient>
+                      </defs>
+
+                      {[0, Math.round(maxLat / 2), Math.round(maxLat)].map((tick) => (
+                        <g key={tick}>
+                          <line x1={pl} y1={gy(tick)} x2={w - pr} y2={gy(tick)} stroke="#f1f5f9" />
+                          <text
+                            x={pl - 8}
+                            y={gy(tick) + 3}
+                            textAnchor="end"
+                            className="fill-[#475467] font-mono text-[10px]"
+                          >
+                            {tick}ms
+                          </text>
+                        </g>
                       ))}
-                  </svg>
+
+                      {/* Threshold Warning Line */}
+                      <line
+                        x1={pl}
+                        y1={gy(selectedTarget.latency_threshold_ms)}
+                        x2={w - pr}
+                        y2={gy(selectedTarget.latency_threshold_ms)}
+                        stroke="#fca5a5"
+                        strokeDasharray="4 4"
+                      />
+
+                      {areaD && <path d={areaD} fill="url(#latencyAreaGrad)" />}
+                      <path d={d} fill="none" stroke="#0f172a" strokeWidth={2.25} />
+
+                      {latencyHoverIdx !== null && coords[latencyHoverIdx] && (
+                        <g>
+                          <line
+                            x1={coords[latencyHoverIdx].x}
+                            y1={pt}
+                            x2={coords[latencyHoverIdx].x}
+                            y2={baselineY}
+                            stroke="#cbd5e1"
+                            strokeDasharray="3 3"
+                          />
+                          <circle
+                            cx={coords[latencyHoverIdx].x}
+                            cy={coords[latencyHoverIdx].y}
+                            r={4.5}
+                            fill="#ffffff"
+                            stroke="#0f172a"
+                            strokeWidth={2.25}
+                          />
+                        </g>
+                      )}
+
+                      {[0, Math.floor(pts.length / 2), pts.length - 1]
+                        .filter((v, i, a) => a.indexOf(v) === i && pts[v])
+                        .map((idx) => (
+                          <text
+                            key={idx}
+                            x={gx(idx)}
+                            y={h - 8}
+                            textAnchor={
+                              idx === 0 ? "start" : idx === pts.length - 1 ? "end" : "middle"
+                            }
+                            className="fill-[#475467] font-mono text-[10px]"
+                          >
+                            {formatShortTimestamp(pts[idx].timestamp, range)}
+                          </text>
+                        ))}
+
+                      {pts.map((p, idx) => {
+                        const colW = iw / Math.max(1, pts.length);
+                        return (
+                          <rect
+                            key={p.timestamp + idx}
+                            x={gx(idx) - colW / 2}
+                            y={pt}
+                            width={Math.max(4, colW)}
+                            height={ih}
+                            fill="transparent"
+                            onMouseEnter={() => setLatencyHoverIdx(idx)}
+                          />
+                        );
+                      })}
+                    </svg>
+
+                    {activeHover && (
+                      <div className="pointer-events-none absolute top-3 right-4 rounded-lg border border-[#e5e7eb] bg-[#0f172a] px-3 py-2 font-mono text-[11px] text-white shadow-lg">
+                        <div className="text-slate-300 mb-1">
+                          {formatShortTimestamp(activeHover.timestamp, range)}
+                        </div>
+                        <div>
+                          Latency:{" "}
+                          {activeHover.latency_ms !== null
+                            ? `${activeHover.latency_ms} ms`
+                            : "timeout"}
+                        </div>
+                        <div className="text-slate-300">
+                          Loss: {activeHover.packet_loss}% · {activeHover.status.toUpperCase()}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 );
               })()}
             </div>
@@ -555,31 +663,54 @@ export default function NetworkMonitoringPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#e4e7ec]">
-            {data.server_interfaces.map((srv) => (
-              <tr key={srv.server_id} className="hover:bg-[#f9fafb]">
-                <td className="px-4 py-3">
-                  <Link href={`/servers/${srv.server_id}`} className="font-semibold text-[#111827] hover:underline">
-                    {srv.server_name}
-                  </Link>
-                  <div className="text-[11px] text-[#3f4a5a]">{srv.ip_address || "pending"}</div>
-                </td>
-                <td className="px-4 py-3 text-[#111827] whitespace-nowrap">
-                  ↓ {formatKbps(srv.rx_kbps)} · ↑ {formatKbps(srv.tx_kbps)}
-                </td>
-                <td className="px-4 py-3 text-[#111827]">{srv.tcp_established}</td>
-                <td className="px-4 py-3 text-[#475467]">{srv.tcp_time_wait}</td>
-                <td className="px-4 py-3">
-                  <span className={srv.errors > 0 ? "text-rose-700 font-medium" : "text-[#3f4a5a]"}>
-                    {srv.errors}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-[11px] text-[#475467]">
-                  {srv.interfaces.length > 0
-                    ? srv.interfaces.map((i) => i.name).join(", ")
-                    : "—"}
-                </td>
-              </tr>
-            ))}
+            {(() => {
+              const maxHostTraffic = Math.max(
+                100,
+                ...data.server_interfaces.map((item) => Math.max(item.rx_kbps, item.tx_kbps))
+              );
+              return data.server_interfaces.map((srv) => {
+                const rxPct = Math.min(100, (srv.rx_kbps / maxHostTraffic) * 100);
+                const txPct = Math.min(100, (srv.tx_kbps / maxHostTraffic) * 100);
+                return (
+                  <tr key={srv.server_id} className="transition-colors hover:bg-[#f8fafc]">
+                    <td className="px-4 py-3">
+                      <Link href={`/servers/${srv.server_id}`} className="font-semibold text-[#111827] hover:underline">
+                        {srv.server_name}
+                      </Link>
+                      <div className="text-[11px] text-[#3f4a5a]">{srv.ip_address || "pending"}</div>
+                    </td>
+                    <td className="px-4 py-3 text-[#111827] whitespace-nowrap">
+                      <div className="space-y-1 min-w-[170px]">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span>↓ {formatKbps(srv.rx_kbps)}</span>
+                          <span className="text-[#475467]">↑ {formatKbps(srv.tx_kbps)}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="h-1.5 overflow-hidden rounded-full bg-[#e5e7eb]">
+                            <div className="h-full rounded-full bg-[#0f172a]" style={{ width: `${rxPct}%` }} />
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-[#e5e7eb]">
+                            <div className="h-full rounded-full bg-[#64748b]" style={{ width: `${txPct}%` }} />
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-[#111827]">{srv.tcp_established}</td>
+                    <td className="px-4 py-3 text-[#475467]">{srv.tcp_time_wait}</td>
+                    <td className="px-4 py-3">
+                      <span className={srv.errors > 0 ? "text-rose-700 font-medium" : "text-[#3f4a5a]"}>
+                        {srv.errors}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-[11px] text-[#475467]">
+                      {srv.interfaces.length > 0
+                        ? srv.interfaces.map((i) => i.name).join(", ")
+                        : "—"}
+                    </td>
+                  </tr>
+                );
+              });
+            })()}
           </tbody>
         </table>
       </section>

@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\AgentCommand;
 use App\Models\AlertLog;
 use App\Models\AlertRule;
 use App\Models\MetricLog;
+use App\Models\NetworkTarget;
 use App\Models\SecurityEvent;
 use App\Models\Server;
 use App\Models\User;
@@ -119,6 +121,7 @@ class SentinelPulseApiTest extends TestCase
             ->assertExactJson([
                 'status' => 'ok',
                 'alerts_triggered' => 1,
+                'pending_commands' => [],
             ]);
 
         $this->assertDatabaseCount('metric_logs', 1);
@@ -146,6 +149,7 @@ class SentinelPulseApiTest extends TestCase
             ->assertExactJson([
                 'status' => 'ok',
                 'alerts_triggered' => 0,
+                'pending_commands' => [],
             ]);
     }
 
@@ -516,5 +520,158 @@ class SentinelPulseApiTest extends TestCase
             ->getJson('/api/v1/activity-logs')
             ->assertOk()
             ->assertJsonPath('pagination.totalItems', 4);
+    }
+
+    public function test_phase2_docker_containers_top_processes_and_remote_ban_ip_flow(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'docker-node-01',
+            'ip_address' => '10.10.1.50',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh', 'docker'],
+            'allowed_ports' => [22, 80],
+        ]);
+
+        // Viewer cannot issue remote mitigation commands
+        $this->actingAs($viewer, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/ban-ip", ['ip' => '203.0.113.99'])
+            ->assertStatus(403);
+
+        // Admin queues ban_ip command
+        $banResponse = $this->actingAs($admin, 'sanctum')
+            ->postJson("/api/v1/servers/{$server->id}/commands/ban-ip", ['ip' => '203.0.113.99'])
+            ->assertCreated()
+            ->assertJsonPath('status', 'queued')
+            ->assertJsonPath('data.command_type', 'ban_ip')
+            ->assertJsonPath('data.target_value', '203.0.113.99');
+
+        $commandId = $banResponse->json('data.id');
+
+        // Agent ingests telemetry with containers + top_processes and receives pending_commands
+        $ingestResponse = $this->withHeaders([
+            'Authorization' => 'Bearer '.$keyPair['plain'],
+        ])->postJson('/api/v1/agent/ingest', [
+            'metrics' => [
+                'cpu_usage' => 34.5,
+                'ram_usage' => 51.2,
+                'disk_usage' => 42.0,
+                'load_average' => '0.45, 0.38, 0.31',
+                'services' => ['ssh' => 'active', 'docker' => 'active'],
+                'containers' => [
+                    [
+                        'id' => 'c1a2b3d4',
+                        'name' => 'sentinel-api',
+                        'image' => 'php:8.3-fpm',
+                        'status' => 'Up 3 days',
+                        'cpu_percent' => 4.2,
+                        'mem_percent' => 12.5,
+                        'mem_usage' => '128MiB / 1GiB',
+                    ],
+                ],
+                'top_processes' => [
+                    [
+                        'pid' => 1420,
+                        'user' => 'www-data',
+                        'cpu_percent' => 14.8,
+                        'mem_percent' => 3.4,
+                        'command' => 'php-fpm: pool www',
+                    ],
+                ],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 0,
+                'top_attacker_ips' => [],
+                'fail2ban_banned_count' => 1,
+                'open_ports' => [22, 80],
+                'modified_files' => [],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('pending_commands.0.id', $commandId)
+            ->assertJsonPath('pending_commands.0.command_type', 'ban_ip')
+            ->assertJsonPath('pending_commands.0.target_value', '203.0.113.99');
+
+        // Agent acknowledges executed command
+        $this->withHeaders([
+            'Authorization' => 'Bearer '.$keyPair['plain'],
+        ])->postJson("/api/v1/agent/commands/{$commandId}/ack", [
+            'status' => 'executed',
+            'output' => 'Banned 203.0.113.99 via ufw',
+        ])->assertOk()
+            ->assertJsonPath('command.status', 'executed');
+
+        $this->assertDatabaseHas('agent_commands', [
+            'id' => $commandId,
+            'status' => 'executed',
+        ]);
+
+        // Server show returns containers, top_processes, and recent_commands
+        $this->actingAs($admin, 'sanctum')
+            ->getJson("/api/v1/servers/{$server->id}")
+            ->assertOk()
+            ->assertJsonPath('data.latest_containers.0.name', 'sentinel-api')
+            ->assertJsonPath('data.latest_processes.0.command', 'php-fpm: pool www')
+            ->assertJsonPath('recent_commands.0.status', 'executed');
+    }
+
+    public function test_phase2_network_target_down_triggers_webhook_alert(): void
+    {
+        Http::fake([
+            'https://down.example.test/*' => Http::response(['error' => 'gateway down'], 503),
+            'https://hooks.example.test/net' => Http::response(['ok' => true], 200),
+        ]);
+
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'edge-probe-01',
+            'ip_address' => '10.10.2.10',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        $target = NetworkTarget::query()->create([
+            'server_id' => $server->id,
+            'name' => 'Checkout API',
+            'probe_type' => 'http',
+            'target_host' => 'https://down.example.test/health',
+            'interval_seconds' => 60,
+            'timeout_ms' => 3000,
+            'latency_threshold_ms' => 500,
+            'is_active' => true,
+        ]);
+
+        AlertRule::query()->create([
+            'server_id' => $server->id,
+            'name' => 'Probe Down Webhook',
+            'metric_type' => 'network_target_down',
+            'operator' => '==',
+            'threshold' => 1,
+            'duration_minutes' => 1,
+            'severity' => 'critical',
+            'channel_type' => 'webhook',
+            'webhook_url' => 'https://hooks.example.test/net',
+            'cooldown_minutes' => 15,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($admin, 'sanctum')
+            ->postJson("/api/v1/network/targets/{$target->id}/probe")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'down');
+
+        $this->assertDatabaseHas('alert_logs', [
+            'server_id' => $server->id,
+            'metric_type' => 'network_target_down',
+            'status' => 'sent',
+        ]);
     }
 }

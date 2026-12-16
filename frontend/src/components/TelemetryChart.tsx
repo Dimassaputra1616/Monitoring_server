@@ -7,28 +7,47 @@ import type { MetricSeriesPoint } from "@/lib/types";
 interface TelemetryChartProps {
   series: MetricSeriesPoint[];
   range: "1h" | "24h" | "7d";
+  mode?: "resources" | "network";
 }
 
-export function TelemetryChart({ series, range }: TelemetryChartProps) {
+function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const midX = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${midX} ${p0.y.toFixed(1)}, ${midX} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+export function TelemetryChart({
+  series,
+  range,
+  mode = "resources",
+}: TelemetryChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
   if (series.length === 0) {
     return (
       <div
         role="status"
-        className="flex h-60 items-center justify-center rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-6 text-xs text-[#3f4a5a]"
+        className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[#e5e7eb] bg-[#f8fafc] p-6 text-xs text-[#3f4a5a]"
       >
-        Belum ada sampel metrik pada rentang waktu ini.
+        Belum ada sampel telemetri pada rentang waktu ini.
       </div>
     );
   }
 
-  const width = 760;
-  const height = 240;
-  const padLeft = 40;
+  const width = 780;
+  const height = 248;
+  const padLeft = 48;
   const padRight = 16;
-  const padTop = 16;
-  const padBottom = 28;
+  const padTop = 18;
+  const padBottom = 30;
   const innerW = width - padLeft - padRight;
   const innerH = height - padTop - padBottom;
 
@@ -37,57 +56,119 @@ export function TelemetryChart({ series, range }: TelemetryChartProps) {
       ? padLeft + innerW / 2
       : padLeft + (idx / (series.length - 1)) * innerW;
 
-  const getY = (pct: number) => {
-    const clamped = Math.max(0, Math.min(100, pct));
-    return padTop + innerH - (clamped / 100) * innerH;
+  const maxTraffic =
+    mode === "network"
+      ? Math.max(
+          100,
+          ...series.map((p) => Math.max(p.net_rx_kbps ?? 0, p.net_tx_kbps ?? 0))
+        ) * 1.15
+      : 100;
+
+  const getY = (val: number) => {
+    const clamped = Math.max(0, Math.min(maxTraffic, val));
+    return padTop + innerH - (clamped / maxTraffic) * innerH;
   };
 
-  const buildPath = (key: "cpu_usage" | "ram_usage" | "disk_usage") =>
-    series
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${getX(idx).toFixed(1)} ${getY(pt[key]).toFixed(1)}`)
-      .join(" ");
+  const primaryPoints = series.map((pt, i) => ({
+    x: getX(i),
+    y: getY(mode === "network" ? (pt.net_rx_kbps ?? 0) : pt.cpu_usage),
+  }));
+  const secondaryPoints = series.map((pt, i) => ({
+    x: getX(i),
+    y: getY(mode === "network" ? (pt.net_tx_kbps ?? 0) : pt.ram_usage),
+  }));
+  const tertiaryPoints = series.map((pt, i) => ({
+    x: getX(i),
+    y: getY(pt.disk_usage),
+  }));
 
-  const activePoint =
-    hoverIndex !== null && series[hoverIndex]
-      ? series[hoverIndex]
-      : series[series.length - 1];
+  const primaryPath = buildSmoothPath(primaryPoints);
+  const secondaryPath = buildSmoothPath(secondaryPoints);
+  const tertiaryPath = mode === "resources" ? buildSmoothPath(tertiaryPoints) : "";
+
+  const baselineY = padTop + innerH;
+  const primaryArea =
+    primaryPoints.length > 0
+      ? `${primaryPath} L ${primaryPoints[primaryPoints.length - 1].x.toFixed(1)} ${baselineY} L ${primaryPoints[0].x.toFixed(1)} ${baselineY} Z`
+      : "";
+
+  const activeIdx =
+    hoverIndex !== null && series[hoverIndex] ? hoverIndex : series.length - 1;
+  const activePoint = series[activeIdx];
+  const yTicks =
+    mode === "network"
+      ? [0, Math.round(maxTraffic * 0.33), Math.round(maxTraffic * 0.66), Math.round(maxTraffic)]
+      : [0, 25, 50, 75, 85, 100];
+
+  const gradId = mode === "network" ? "netAreaGrad" : "cpuAreaGrad";
 
   return (
     <figure className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#e4e7ec] bg-[#f9fafb] px-3 py-2 font-mono text-xs">
+      {/* Legend & Live Readout Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e5e7eb] bg-[#f8fafc] px-3.5 py-2 font-mono text-xs">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex items-center gap-1.5 text-[#111827]">
-            <span className="h-2 w-2 rounded-full bg-[#0f172a]" aria-hidden="true" />
-            CPU <strong className="tabular-nums">{activePoint.cpu_usage.toFixed(1)}%</strong>
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-[#111827]">
-            <span className="h-2 w-2 rounded-full bg-[#475467]" aria-hidden="true" />
-            RAM <strong className="tabular-nums">{activePoint.ram_usage.toFixed(1)}%</strong>
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-[#111827]">
-            <span className="h-2 w-2 rounded-full bg-[#94a3b8]" aria-hidden="true" />
-            Disk <strong className="tabular-nums">{activePoint.disk_usage.toFixed(1)}%</strong>
-          </span>
-          <span className="text-[#3f4a5a]">
-            Load <span className="text-[#111827]">{activePoint.load_average}</span>
-          </span>
+          {mode === "network" ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-[#0f172a]">
+                <span className="h-2 w-2 rounded-full bg-[#0f172a]" aria-hidden="true" />
+                RX <strong className="tabular-nums">{(activePoint.net_rx_kbps ?? 0).toFixed(1)} kbps</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#334155]">
+                <span className="h-2 w-2 rounded-full bg-[#64748b]" aria-hidden="true" />
+                TX <strong className="tabular-nums">{(activePoint.net_tx_kbps ?? 0).toFixed(1)} kbps</strong>
+              </span>
+              <span className="text-[#3f4a5a]">
+                TCP Estab <strong className="text-[#0f172a]">{activePoint.tcp_established ?? 0}</strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-[#0f172a]">
+                <span className="h-2 w-2 rounded-full bg-[#0f172a]" aria-hidden="true" />
+                CPU <strong className="tabular-nums">{activePoint.cpu_usage.toFixed(1)}%</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#334155]">
+                <span className="h-2 w-2 rounded-full bg-[#64748b]" aria-hidden="true" />
+                RAM <strong className="tabular-nums">{activePoint.ram_usage.toFixed(1)}%</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#3f4a5a]">
+                <span className="h-2 w-2 rounded-full bg-[#94a3b8]" aria-hidden="true" />
+                Disk <strong className="tabular-nums">{activePoint.disk_usage.toFixed(1)}%</strong>
+              </span>
+              <span className="text-[#3f4a5a]">
+                Load <span className="text-[#0f172a]">{activePoint.load_average}</span>
+              </span>
+            </>
+          )}
         </div>
         <span className="text-[#3f4a5a]">
           {formatShortTimestamp(activePoint.timestamp, range)}
         </span>
       </div>
 
-      <div className="relative overflow-hidden rounded-md border border-[#e4e7ec] bg-white p-2">
+      {/* Smooth Interactive SVG Area Chart */}
+      <div className="relative overflow-hidden rounded-lg border border-[#e5e7eb] bg-white p-2">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-60 w-full select-none"
+          className="h-64 w-full select-none"
           role="img"
-          aria-label={`Grafik deret waktu penggunaan CPU, RAM, dan Disk (${range})`}
+          aria-label={
+            mode === "network"
+              ? `Grafik traffic jaringan RX dan TX (${range})`
+              : `Grafik penggunaan CPU, RAM, dan Disk (${range})`
+          }
           onMouseLeave={() => setHoverIndex(null)}
         >
-          {[0, 25, 50, 75, 85, 100].map((tick) => {
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#0f172a" stopOpacity="0.14" />
+              <stop offset="100%" stopColor="#0f172a" stopOpacity="0.0" />
+            </linearGradient>
+          </defs>
+
+          {yTicks.map((tick) => {
             const y = getY(tick);
-            const isDanger = tick === 85;
+            const isDanger = mode === "resources" && tick === 85;
             return (
               <g key={tick}>
                 <line
@@ -95,71 +176,78 @@ export function TelemetryChart({ series, range }: TelemetryChartProps) {
                   y1={y}
                   x2={width - padRight}
                   y2={y}
-                  stroke={isDanger ? "#fca5a5" : "#eaecf0"}
+                  stroke={isDanger ? "#fca5a5" : "#f1f5f9"}
                   strokeDasharray={isDanger ? "4 4" : undefined}
                   strokeWidth={1}
                 />
                 <text
-                  x={padLeft - 6}
+                  x={padLeft - 8}
                   y={y + 3}
                   textAnchor="end"
                   className={`font-mono text-[10px] ${
-                    isDanger ? "fill-rose-600" : "fill-[#3f4a5a]"
+                    isDanger ? "fill-rose-600 font-medium" : "fill-[#475467]"
                   }`}
                 >
-                  {tick}%
+                  {mode === "network" ? `${tick}` : `${tick}%`}
                 </text>
               </g>
             );
           })}
 
-          <path
-            d={buildPath("disk_usage")}
-            fill="none"
-            stroke="#94a3b8"
-            strokeWidth={1.5}
-            strokeDasharray="3 2"
-          />
+          {primaryArea && <path d={primaryArea} fill={`url(#${gradId})`} />}
+
+          {mode === "resources" && (
+            <path
+              d={tertiaryPath}
+              fill="none"
+              stroke="#94a3b8"
+              strokeWidth={1.5}
+              strokeDasharray="3 3"
+            />
+          )}
 
           <path
-            d={buildPath("ram_usage")}
+            d={secondaryPath}
             fill="none"
-            stroke="#475467"
+            stroke="#64748b"
             strokeWidth={1.75}
+            strokeDasharray={mode === "network" ? "4 3" : undefined}
           />
 
-          <path
-            d={buildPath("cpu_usage")}
-            fill="none"
-            stroke="#0f172a"
-            strokeWidth={2}
-          />
+          <path d={primaryPath} fill="none" stroke="#0f172a" strokeWidth={2.25} />
 
+          {/* Active Hover Vertical Guide & Points */}
           {hoverIndex !== null && series[hoverIndex] && (
             <g>
               <line
-                x1={getX(hoverIndex)}
+                x1={primaryPoints[hoverIndex].x}
                 y1={padTop}
-                x2={getX(hoverIndex)}
-                y2={height - padBottom}
-                stroke="#d0d5dd"
+                x2={primaryPoints[hoverIndex].x}
+                y2={baselineY}
+                stroke="#cbd5e1"
+                strokeDasharray="3 3"
                 strokeWidth={1}
               />
               <circle
-                cx={getX(hoverIndex)}
-                cy={getY(series[hoverIndex].cpu_usage)}
-                r={3}
-                fill="#0f172a"
+                cx={secondaryPoints[hoverIndex].x}
+                cy={secondaryPoints[hoverIndex].y}
+                r={3.5}
+                fill="#ffffff"
+                stroke="#64748b"
+                strokeWidth={2}
               />
               <circle
-                cx={getX(hoverIndex)}
-                cy={getY(series[hoverIndex].ram_usage)}
-                r={3}
-                fill="#475467"
+                cx={primaryPoints[hoverIndex].x}
+                cy={primaryPoints[hoverIndex].y}
+                r={4.5}
+                fill="#ffffff"
+                stroke="#0f172a"
+                strokeWidth={2.25}
               />
             </g>
           )}
 
+          {/* X-axis timestamps */}
           {[0, Math.floor(series.length / 2), series.length - 1]
             .filter((v, i, arr) => arr.indexOf(v) === i && series[v])
             .map((idx) => (
@@ -170,12 +258,13 @@ export function TelemetryChart({ series, range }: TelemetryChartProps) {
                 textAnchor={
                   idx === 0 ? "start" : idx === series.length - 1 ? "end" : "middle"
                 }
-                className="fill-[#3f4a5a] font-mono text-[10px]"
+                className="fill-[#475467] font-mono text-[10px]"
               >
                 {formatShortTimestamp(series[idx].timestamp, range)}
               </text>
             ))}
 
+          {/* Invisible hit zones */}
           {series.map((pt, idx) => {
             const colWidth = innerW / Math.max(1, series.length);
             return (
@@ -191,11 +280,30 @@ export function TelemetryChart({ series, range }: TelemetryChartProps) {
             );
           })}
         </svg>
+
+        {/* Floating Tooltip Card */}
+        {hoverIndex !== null && series[hoverIndex] && (
+          <div
+            className="pointer-events-none absolute top-3 right-4 rounded-lg border border-[#e5e7eb] bg-[#0f172a] px-3 py-2 font-mono text-[11px] text-white shadow-lg"
+          >
+            <div className="text-slate-300 mb-1">
+              {formatShortTimestamp(activePoint.timestamp, range)}
+            </div>
+            {mode === "network" ? (
+              <div className="space-y-0.5">
+                <div>RX: {(activePoint.net_rx_kbps ?? 0).toFixed(1)} kbps</div>
+                <div className="text-slate-300">TX: {(activePoint.net_tx_kbps ?? 0).toFixed(1)} kbps</div>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                <div>CPU: {activePoint.cpu_usage.toFixed(1)}%</div>
+                <div className="text-slate-300">RAM: {activePoint.ram_usage.toFixed(1)}%</div>
+                <div className="text-slate-400">Disk: {activePoint.disk_usage.toFixed(1)}%</div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
-      <figcaption className="sr-only">
-        Sampel terbaru: CPU {activePoint.cpu_usage}%, RAM {activePoint.ram_usage}%, Disk{" "}
-        {activePoint.disk_usage}%. Garis putus merah menandai ambang batas peringatan 85%.
-      </figcaption>
     </figure>
   );
 }

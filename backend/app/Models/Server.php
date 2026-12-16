@@ -26,6 +26,8 @@ class Server extends Model
         'baseline_file_hashes',
         'latest_security_snapshot',
         'latest_network_snapshot',
+        'latest_containers',
+        'latest_processes',
         'last_seen_at',
     ];
 
@@ -42,6 +44,8 @@ class Server extends Model
             'baseline_file_hashes' => 'array',
             'latest_security_snapshot' => 'array',
             'latest_network_snapshot' => 'array',
+            'latest_containers' => 'array',
+            'latest_processes' => 'array',
             'last_seen_at' => 'datetime',
         ];
     }
@@ -85,5 +89,10 @@ class Server extends Model
     public function alertLogs(): HasMany
     {
         return $this->hasMany(AlertLog::class);
+    }
+
+    public function commands(): HasMany
+    {
+        return $this->hasMany(AgentCommand::class);
     }
 }

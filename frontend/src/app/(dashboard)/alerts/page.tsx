@@ -239,6 +239,8 @@ export default function AlertRulesPage() {
                 <option value="server_offline">Server Offline (Minutes)</option>
                 <option value="new_open_port">Unauthorized Open Port</option>
                 <option value="file_modified">FIM File Modified</option>
+                <option value="network_target_down">Network Probe Down</option>
+                <option value="network_latency_high">Network Latency High (ms)</option>
               </select>
             </div>
           </div>

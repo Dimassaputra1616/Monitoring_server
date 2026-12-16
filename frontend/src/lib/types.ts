@@ -16,7 +16,9 @@ export type AlertMetricType =
   | "service_inactive"
   | "server_offline"
   | "new_open_port"
-  | "file_modified";
+  | "file_modified"
+  | "network_target_down"
+  | "network_latency_high";
 
 export type UserRole = "admin" | "operator" | "viewer";
 
@@ -68,6 +70,42 @@ export interface SecuritySnapshot {
   updated_at?: string;
 }
 
+export interface ContainerStat {
+  id?: string;
+  name: string;
+  image?: string;
+  status?: string;
+  cpu_percent: number;
+  mem_percent: number;
+  mem_usage?: string;
+}
+
+export interface ProcessStat {
+  pid?: number;
+  user?: string;
+  cpu_percent: number;
+  mem_percent: number;
+  command: string;
+}
+
+export interface AgentCommandItem {
+  id: number;
+  server_id: string;
+  issued_by_user_id: number | null;
+  command_type: string;
+  target_value: string;
+  status: "pending" | "dispatched" | "executed" | "failed" | string;
+  output: string | null;
+  dispatched_at: string | null;
+  executed_at: string | null;
+  created_at: string;
+  issuer?: {
+    id: number;
+    name: string;
+    email: string;
+  } | null;
+}
+
 export interface ServerNode {
   id: string;
   name: string;
@@ -79,6 +117,8 @@ export interface ServerNode {
   allowed_ports: number[] | null;
   watched_files: string[] | null;
   latest_security_snapshot: SecuritySnapshot | null;
+  latest_containers?: ContainerStat[] | null;
+  latest_processes?: ProcessStat[] | null;
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
@@ -172,6 +212,9 @@ export interface MetricSeriesPoint {
   disk_usage: number;
   swap_usage: number;
   load_average: string;
+  net_rx_kbps?: number;
+  net_tx_kbps?: number;
+  tcp_established?: number;
 }
 
 export interface ServerMetricsResponse {

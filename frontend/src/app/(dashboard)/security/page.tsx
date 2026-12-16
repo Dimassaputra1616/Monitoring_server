@@ -2,11 +2,12 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Search, ShieldBan } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatRelativeTime, getEventTypeLabel } from "@/lib/format";
 import type { SecurityEventItem } from "@/lib/types";
 import { SeverityBadge } from "@/components/StatusBadge";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { useAuth } from "@/lib/auth-context";
 
 export default function SecurityPulsePage() {
@@ -22,6 +23,13 @@ export default function SecurityPulsePage() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [banTarget, setBanTarget] = useState<{
+    serverId: string;
+    serverName: string;
+    ip: string;
+  } | null>(null);
+  const [banBusy, setBanBusy] = useState(false);
+  const [banNotice, setBanNotice] = useState<string | null>(null);
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
@@ -51,6 +59,20 @@ export default function SecurityPulsePage() {
     await loadEvents();
   };
 
+  const handleConfirmBanIp = async () => {
+    if (!banTarget) return;
+    setBanBusy(true);
+    try {
+      await api.banServerIp(banTarget.serverId, banTarget.ip);
+      setBanNotice(
+        `Remote ban queued for ${banTarget.ip} on ${banTarget.serverName}. Executes on next agent heartbeat.`
+      );
+      setBanTarget(null);
+    } finally {
+      setBanBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -61,6 +83,22 @@ export default function SecurityPulsePage() {
           SSH brute-force tracking, unauthorized open ports, SHA-256 FIM alerts, and Fail2ban bans.
         </p>
       </div>
+
+      {banNotice && (
+        <div
+          role="status"
+          className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 flex items-center justify-between"
+        >
+          <span>{banNotice}</span>
+          <button
+            type="button"
+            onClick={() => setBanNotice(null)}
+            className="text-emerald-700 hover:underline font-medium"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filter Controls */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -194,20 +232,38 @@ export default function SecurityPulsePage() {
                       </div>
                     </div>
 
-                    <div className="shrink-0">
+                    <div className="shrink-0 flex items-center gap-2">
                       {ev.is_resolved ? (
                         <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#3f4a5a]">
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                           RESOLVED
                         </span>
                       ) : canOperate ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleResolve(ev.id)}
-                          className="rounded-md border border-[#e4e7ec] bg-white px-2.5 py-1 text-xs font-medium text-[#344054] hover:bg-[#f9fafb] hover:border-[#d0d5dd]"
-                        >
-                          Resolve
-                        </button>
+                        <>
+                          {ev.source_ip && ev.server?.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBanTarget({
+                                  serverId: ev.server!.id,
+                                  serverName: ev.server!.name,
+                                  ip: ev.source_ip!,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                            >
+                              <ShieldBan className="h-3 w-3" aria-hidden="true" />
+                              Ban IP
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleResolve(ev.id)}
+                            className="rounded-md border border-[#e4e7ec] bg-white px-2.5 py-1 text-xs font-medium text-[#344054] hover:bg-[#f9fafb] hover:border-[#d0d5dd]"
+                          >
+                            Resolve
+                          </button>
+                        </>
                       ) : null}
                     </div>
                   </div>
@@ -244,6 +300,21 @@ export default function SecurityPulsePage() {
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={banTarget !== null}
+        title={banTarget ? `Ban IP ${banTarget.ip}` : "Ban IP"}
+        description={
+          banTarget
+            ? `Kirim perintah blokir IP ${banTarget.ip} (via fail2ban/ufw) ke node ${banTarget.serverName}? Perintah akan dieksekusi pada heartbeat agent berikutnya.`
+            : ""
+        }
+        confirmLabel="Queue IP Ban"
+        variant="danger"
+        busy={banBusy}
+        onCancel={() => setBanTarget(null)}
+        onConfirm={() => void handleConfirmBanIp()}
+      />
     </div>
   );
 }

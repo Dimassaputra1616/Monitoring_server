@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\AlertLog;
 use App\Models\AlertRule;
 use App\Models\MetricLog;
+use App\Models\NetworkProbeLog;
+use App\Models\NetworkTarget;
 use App\Models\Server;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -41,7 +43,7 @@ class AlertEvaluatorService
                 continue;
             }
 
-            $log = $this->dispatcher->dispatch(
+            $dispatched = $this->dispatcher->dispatchQueued(
                 rule: $rule,
                 server: $server,
                 message: $evaluation['message'],
@@ -49,7 +51,7 @@ class AlertEvaluatorService
                 context: $evaluation['context'],
             );
 
-            if ($log->status === 'sent') {
+            if ($dispatched) {
                 $triggeredCount++;
             }
         }
@@ -77,7 +79,7 @@ class AlertEvaluatorService
                 continue;
             }
 
-            $log = $this->dispatcher->dispatch(
+            $dispatched = $this->dispatcher->dispatchQueued(
                 rule: $rule,
                 server: $server,
                 message: "Server {$server->name} has not sent a heartbeat for {$minutesOffline} minutes.",
@@ -88,7 +90,95 @@ class AlertEvaluatorService
                 ],
             );
 
-            if ($log->status === 'sent') {
+            if ($dispatched) {
+                $triggeredCount++;
+            }
+        }
+
+        return $triggeredCount;
+    }
+
+    /**
+     * Evaluate network_target_down and network_latency_high rules after a network probe completes.
+     */
+    public function evaluateNetworkTarget(NetworkTarget $target, NetworkProbeLog $probeLog): int
+    {
+        $rules = AlertRule::query()
+            ->where('is_active', true)
+            ->whereIn('metric_type', ['network_target_down', 'network_latency_high'])
+            ->where(function ($query) use ($target): void {
+                $query->whereNull('server_id');
+                if ($target->server_id) {
+                    $query->orWhere('server_id', $target->server_id);
+                }
+            })
+            ->get();
+
+        if ($rules->isEmpty()) {
+            return 0;
+        }
+
+        $subjectServer = $target->server ?? new Server([
+            'id' => $target->id,
+            'name' => $target->name,
+            'hostname' => $target->target_host,
+            'ip_address' => $target->target_host,
+            'status' => $target->status,
+        ]);
+
+        $triggeredCount = 0;
+
+        foreach ($rules as $rule) {
+            $breached = false;
+            $metricValue = '';
+            $message = '';
+
+            if ($rule->metric_type === 'network_target_down' && $probeLog->status === 'down') {
+                $breached = true;
+                $metricValue = 'DOWN';
+                $detail = $probeLog->error_message ? " ({$probeLog->error_message})" : '';
+                $message = "Network probe {$target->name} ({$target->probe_type}://{$target->target_host}) is DOWN{$detail}.";
+            } elseif (
+                $rule->metric_type === 'network_latency_high'
+                && $probeLog->latency_ms !== null
+            ) {
+                $threshold = $rule->threshold > 0 ? $rule->threshold : $target->latency_threshold_ms;
+                if ($probeLog->latency_ms > $threshold) {
+                    $breached = true;
+                    $metricValue = round($probeLog->latency_ms, 1).' ms';
+                    $message = "Network probe {$target->name} latency {$metricValue} exceeded {$threshold} ms.";
+                }
+            }
+
+            if (! $breached) {
+                continue;
+            }
+
+            $inCooldown = $subjectServer->exists
+                ? $this->isInCooldown($rule, $subjectServer)
+                : ($rule->cooldown_minutes > 0
+                    && $rule->last_triggered_at !== null
+                    && $rule->last_triggered_at->gte(now()->subMinutes($rule->cooldown_minutes)));
+
+            if ($inCooldown) {
+                continue;
+            }
+
+            $dispatched = $this->dispatcher->dispatchQueued(
+                rule: $rule,
+                server: $subjectServer,
+                message: $message,
+                metricValue: $metricValue,
+                context: [
+                    'network_target_id' => $target->id,
+                    'probe_type' => $target->probe_type,
+                    'target_host' => $target->target_host,
+                    'latency_ms' => $probeLog->latency_ms,
+                    'status' => $probeLog->status,
+                ],
+            );
+
+            if ($dispatched) {
                 $triggeredCount++;
             }
         }

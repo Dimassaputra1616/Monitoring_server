@@ -10,6 +10,10 @@ use Throwable;
 
 class NetworkProbeService
 {
+    public function __construct(
+        private readonly AlertEvaluatorService $alertEvaluator,
+    ) {}
+
     /**
      * Execute a live network probe (ICMP Ping, TCP Socket, or HTTP/HTTPS + SSL Expiry)
      * against the target, persist a NetworkProbeLog, and update NetworkTarget state.
@@ -47,7 +51,7 @@ class NetworkProbeService
             'last_checked_at' => $checkedAt,
         ]);
 
-        return NetworkProbeLog::query()->create([
+        $log = NetworkProbeLog::query()->create([
             'network_target_id' => $target->id,
             'status' => $status,
             'latency_ms' => $result['latency_ms'],
@@ -57,6 +61,10 @@ class NetworkProbeService
             'error_message' => $result['error_message'],
             'checked_at' => $checkedAt,
         ]);
+
+        $this->alertEvaluator->evaluateNetworkTarget($target, $log);
+
+        return $log;
     }
 
     /**

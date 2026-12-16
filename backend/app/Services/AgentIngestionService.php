@@ -214,6 +214,9 @@ class AgentIngestionService
             'updated_at' => now()->toIso8601String(),
         ];
 
+        $server->latest_containers = array_values((array) ($metrics['containers'] ?? []));
+        $server->latest_processes = array_values((array) ($metrics['top_processes'] ?? []));
+
         $server->status = $this->computeServerStatus(
             server: $server,
             metricLog: $metricLog,
