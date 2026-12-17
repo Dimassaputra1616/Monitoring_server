@@ -40,6 +40,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/servers/{server}/metrics', [ServerController::class, 'metrics']);
         Route::get('/security-events', [SecurityEventController::class, 'index']);
         Route::get('/security-events/export', [SecurityEventController::class, 'export']);
+        Route::get('/security-events/ai-summary', [SecurityEventController::class, 'latestAiSummary']);
         Route::get('/alert-rules', [AlertRuleController::class, 'index']);
         Route::get('/alert-logs', [AlertRuleController::class, 'logs']);
         Route::get('/network/overview', [NetworkController::class, 'overview']);
@@ -57,6 +58,7 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/servers/{server}/commands/restart-service', [ServerController::class, 'restartService']);
 
             Route::patch('/security-events/{securityEvent}/resolve', [SecurityEventController::class, 'resolve']);
+            Route::post('/security-events/ai-summary', [SecurityEventController::class, 'generateAiSummary']);
 
             Route::post('/alert-rules', [AlertRuleController::class, 'store']);
             Route::patch('/alert-rules/{alertRule}', [AlertRuleController::class, 'update']);

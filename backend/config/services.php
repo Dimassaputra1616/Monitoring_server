@@ -35,4 +35,12 @@ return [
         ],
     ],
 
+    'ai' => [
+        'enabled' => filter_var(env('AI_SUMMARY_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'api_url' => env('AI_API_URL', 'https://api.openai.com/v1/chat/completions'),
+        'api_key' => env('AI_API_KEY'),
+        'model' => env('AI_MODEL', 'gpt-4o-mini'),
+        'timeout' => (int) env('AI_TIMEOUT_SECONDS', 25),
+    ],
+
 ];

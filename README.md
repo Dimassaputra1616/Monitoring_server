@@ -63,9 +63,27 @@ Implementasi lengkap **SentinelPulse v1.0** berdasarkan spesifikasi [PRD Sentine
 docker compose up -d --build
 ```
 
-- **Command Center UI:** http://localhost:3000
-- **Backend REST API:** http://localhost:8000/api/v1
-- *(Opsional Zero-Trust Cloudflare Tunnel)*: `CLOUDFLARE_TUNNEL_TOKEN=<token> docker compose --profile zerotrust up -d`
+- **Command Center UI (Single-Origin + API Proxy):** http://localhost:3000
+- **Backend REST API (Direct):** http://localhost:8000/api/v1
+- *(Opsional Zero-Trust Cloudflare Tunnel dengan domain sendiri)*: `CLOUDFLARE_TUNNEL_TOKEN=<token> docker compose --profile zerotrust up -d`
+
+### Publikasi Online Tanpa Domain & Tanpa IP Publik
+
+Karena frontend sudah mem-proxy `/api/v1/*` ke backend (*single-origin* di port `3000`), seluruh dashboard, API, dan agent cukup diekspos lewat **1 tunnel** ke port `3000`:
+
+1. **Cloudflare Quick Tunnel (Gratis, tanpa akun & tanpa domain):**
+   ```bash
+   docker compose --profile quicktunnel up -d --build
+   docker logs -f sentinelpulse-quicktunnel
+   ```
+   Ambil URL `https://*.trycloudflare.com` dari log. *(Catatan: URL berubah saat container tunnel di-restart).*
+
+2. **Tailscale Funnel (Gratis, URL `.ts.net` permanen tanpa domain & tanpa IP publik):**
+   ```bash
+   docker compose up -d --build
+   tailscale funnel 3000
+   ```
+   URL `https://<nama-mesin>.<tailnet>.ts.net` tetap sama walau server restart sehingga cocok untuk VPS agent jangka panjang.
 
 ### Opsi B — Menjalankan Secara Lokal (Development)
 

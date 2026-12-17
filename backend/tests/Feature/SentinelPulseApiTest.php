@@ -918,4 +918,141 @@ class SentinelPulseApiTest extends TestCase
             ])
             ->assertStatus(422);
     }
+
+    public function test_provisioning_install_command_uses_forwarded_tunnel_origin(): void
+    {
+        $admin = User::factory()->create([
+            'role' => User::ROLE_ADMIN,
+        ]);
+
+        $response = $this->actingAs($admin, 'sanctum')
+            ->withHeaders([
+                'X-Forwarded-Host' => 'demo-pulse.trycloudflare.com',
+                'X-Forwarded-Proto' => 'https',
+            ])
+            ->postJson('/api/v1/servers', [
+                'name' => 'tunnel-edge-01',
+                'ip_address' => '203.0.113.55',
+            ]);
+
+        $response->assertCreated();
+        $installCommand = (string) $response->json('provisioning.install_command');
+
+        $this->assertStringContainsString(
+            'https://demo-pulse.trycloudflare.com/api/v1/agent/install.sh',
+            $installCommand
+        );
+        $this->assertStringContainsString(
+            '--api-url "https://demo-pulse.trycloudflare.com"',
+            $installCommand
+        );
+    }
+
+    public function test_ai_anomaly_summary_generates_heuristic_and_llm_recommendations_with_rbac(): void
+    {
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+        $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
+
+        $keyPair = Server::generateApiKeyPair();
+        $server = Server::query()->create([
+            'name' => 'prod-gateway-01',
+            'ip_address' => '203.0.113.40',
+            'api_key_hash' => $keyPair['hash'],
+            'api_key_prefix' => $keyPair['prefix'],
+            'status' => 'warning',
+            'monitored_services' => ['ssh', 'nginx'],
+            'allowed_ports' => [22, 80, 443],
+            'latest_security_snapshot' => [
+                'unexpected_ports' => [8088],
+                'modified_files' => [],
+            ],
+        ]);
+
+        SecurityEvent::query()->create([
+            'server_id' => $server->id,
+            'event_type' => 'ssh_bruteforce',
+            'severity' => 'high',
+            'source_ip' => '45.155.205.91',
+            'summary' => 'SSH brute-force burst detected.',
+            'payload' => [
+                'failed_ssh_last_min' => 24,
+                'top_attacker_ips' => ['45.155.205.91'],
+                'attempted_usernames' => ['root', 'admin'],
+            ],
+            'is_resolved' => false,
+            'created_at' => now()->subMinutes(10),
+        ]);
+
+        // Viewer cannot trigger generation
+        $this->actingAs($viewer, 'sanctum')
+            ->postJson('/api/v1/security-events/ai-summary', ['window_hours' => 24])
+            ->assertStatus(403);
+
+        // Heuristic mode when AI_API_KEY is not configured
+        config(['services.ai.api_key' => null]);
+        $heuristicResp = $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/security-events/ai-summary', ['window_hours' => 24]);
+
+        $heuristicResp->assertCreated()
+            ->assertJsonPath('data.provider', 'heuristic')
+            ->assertJsonPath('data.risk_level', 'high')
+            ->assertJsonPath('ai_configured', false);
+
+        $recs = $heuristicResp->json('data.recommendations');
+        $this->assertNotEmpty($recs);
+        $this->assertSame('ban_ip', $recs[0]['action_type']);
+        $this->assertSame('45.155.205.91', $recs[0]['target_ip']);
+        $this->assertStringContainsString('ufw insert 1 deny from 45.155.205.91', (string) $recs[0]['firewall_rule']);
+
+        // Viewer can read cached summary
+        $this->actingAs($viewer, 'sanctum')
+            ->getJson('/api/v1/security-events/ai-summary')
+            ->assertOk()
+            ->assertJsonPath('data.provider', 'heuristic');
+
+        // LLM mode via fake OpenAI-compatible response
+        config([
+            'services.ai.enabled' => true,
+            'services.ai.api_key' => 'sk-test-fake',
+            'services.ai.api_url' => 'https://llm.example.test/v1/chat/completions',
+            'services.ai.model' => 'gpt-4o-mini',
+        ]);
+
+        Http::fake([
+            'https://llm.example.test/*' => Http::response([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'risk_level' => 'high',
+                            'summary' => 'Coordinated SSH brute-force from 45.155.205.91 plus exposed port 8088 on prod-gateway-01.',
+                            'patterns' => [[
+                                'category' => 'ssh_bruteforce',
+                                'severity' => 'high',
+                                'title' => 'Targeted SSH Spray',
+                                'detail' => '24 attempts from 45.155.205.91.',
+                            ]],
+                            'recommendations' => [[
+                                'priority' => 'high',
+                                'action_type' => 'ban_ip',
+                                'title' => 'Block 45.155.205.91',
+                                'reason' => 'Repeated SSH brute-force.',
+                                'firewall_rule' => 'sudo ufw deny from 45.155.205.91',
+                                'target_ip' => '45.155.205.91',
+                                'server_id' => $server->id,
+                                'server_name' => 'prod-gateway-01',
+                            ]],
+                        ]),
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $llmResp = $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/security-events/ai-summary', ['window_hours' => 24]);
+
+        $llmResp->assertCreated()
+            ->assertJsonPath('data.provider', 'llm')
+            ->assertJsonPath('data.model', 'gpt-4o-mini')
+            ->assertJsonPath('ai_configured', true);
+    }
 }

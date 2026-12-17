@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\SecurityAiSummary;
 use App\Models\SecurityEvent;
 use App\Services\ActivityLogger;
+use App\Services\SecurityAiSummaryService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -146,5 +148,51 @@ class SecurityEventController extends Controller
         return response()->json([
             'data' => $securityEvent->fresh('server:id,name,hostname,ip_address,status'),
         ]);
+    }
+
+    public function latestAiSummary(Request $request, SecurityAiSummaryService $aiService): JsonResponse
+    {
+        $query = SecurityAiSummary::query()
+            ->with(['generator:id,name,email', 'server:id,name,ip_address'])
+            ->latest('created_at');
+
+        if ($request->filled('server_id')) {
+            $query->where('server_id', (string) $request->query('server_id'));
+        }
+
+        $recent = $query->limit(5)->get();
+
+        return response()->json([
+            'data' => $recent->first(),
+            'history' => $recent,
+            'ai_configured' => $aiService->isLlmConfigured(),
+        ]);
+    }
+
+    public function generateAiSummary(Request $request, SecurityAiSummaryService $aiService): JsonResponse
+    {
+        $validated = $request->validate([
+            'window_hours' => ['sometimes', 'integer', 'min:1', 'max:168'],
+            'server_id' => ['nullable', 'uuid', 'exists:servers,id'],
+        ]);
+
+        $windowHours = (int) ($validated['window_hours'] ?? 24);
+        $serverId = $validated['server_id'] ?? null;
+
+        $summary = $aiService->generate($request->user(), $windowHours, $serverId);
+
+        ActivityLogger::record(
+            $request,
+            'security.ai_summary_generated',
+            "Generated {$summary->provider} anomaly summary ({$windowHours}h window, risk: {$summary->risk_level}).",
+            'security_ai_summary',
+            $summary->id,
+            metadata: ['window_hours' => $windowHours, 'risk_level' => $summary->risk_level, 'provider' => $summary->provider]
+        );
+
+        return response()->json([
+            'data' => $summary,
+            'ai_configured' => $aiService->isLlmConfigured(),
+        ], 201);
     }
 }

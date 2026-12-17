@@ -345,7 +345,7 @@ class ServerController extends Controller
      */
     private function buildProvisioningInfo(Request $request, Server $server, string $plainKey): array
     {
-        $baseUrl = rtrim((string) config('app.url', $request->getSchemeAndHttpHost()), '/');
+        $baseUrl = $this->resolvePublicBaseUrl($request);
         $servicesCsv = implode(',', $server->monitored_services ?? ['ssh', 'nginx', 'postgresql', 'docker']);
         $watchCsv = implode(',', $server->watched_files ?? ['/etc/passwd', '/etc/ssh/sshd_config']);
 
@@ -363,5 +363,21 @@ class ServerController extends Controller
             'api_key_prefix' => $server->api_key_prefix,
             'install_command' => $installCommand,
         ];
+    }
+
+    private function resolvePublicBaseUrl(Request $request): string
+    {
+        if ($request->headers->has('X-Forwarded-Host')) {
+            return rtrim($request->getSchemeAndHttpHost(), '/');
+        }
+
+        $configured = rtrim((string) config('app.url', ''), '/');
+        $parsedHost = parse_url($configured, PHP_URL_HOST);
+
+        if ($configured !== '' && ! in_array($parsedHost, ['localhost', '127.0.0.1', 'backend', null], true)) {
+            return $configured;
+        }
+
+        return rtrim($request->getSchemeAndHttpHost(), '/');
     }
 }

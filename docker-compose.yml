@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: ${DB_USERNAME:-sentinelpulse}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-sentinelpulse_secret}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -45,7 +45,7 @@ services:
       QUEUE_CONNECTION: database
       PHP_CLI_SERVER_WORKERS: ${PHP_CLI_SERVER_WORKERS:-4}
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     command: >
       sh -c "php artisan migrate --force &&
              php artisan db:seed --force &&
@@ -106,13 +106,26 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-/api/v1}
     container_name: sentinelpulse-frontend
     restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
     depends_on:
       - backend
     ports:
-      - "3000:3000"
+      - "${FRONTEND_PORT:-3000}:3000"
+
+  # Optional Public Quick Tunnel tanpa domain/IP publik (activate via: docker compose --profile quicktunnel up -d)
+  quicktunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: sentinelpulse-quicktunnel
+    profiles: ["quicktunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://frontend:3000
+    depends_on:
+      - frontend
+      - backend
 
   # Optional Zero-Trust Cloudflare Tunnel (activate via: docker compose --profile zerotrust up -d)
   cloudflared:
