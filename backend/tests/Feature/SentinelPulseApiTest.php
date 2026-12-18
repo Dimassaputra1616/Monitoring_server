@@ -1081,4 +1081,94 @@ class SentinelPulseApiTest extends TestCase
             ->assertJsonPath('data.model', 'gpt-4o-mini')
             ->assertJsonPath('ai_configured', true);
     }
+
+    public function test_proxmox_agentless_guest_auto_sync_creates_and_updates_servers(): void
+    {
+        $pveKey = Server::generateApiKeyPair();
+        Server::query()->create([
+            'name' => 'proxmox-pve-01',
+            'ip_address' => '10.62.38.210',
+            'api_key_hash' => $pveKey['hash'],
+            'api_key_prefix' => $pveKey['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        // Existing full-agent LXC should NOT be duplicated by pve-sync
+        $fullKey = Server::generateApiKeyPair();
+        Server::query()->create([
+            'name' => 'sentinelpulse-lxc',
+            'ip_address' => '10.62.38.215',
+            'api_key_hash' => $fullKey['hash'],
+            'api_key_prefix' => $fullKey['prefix'],
+            'status' => 'online',
+            'monitored_services' => ['ssh'],
+            'allowed_ports' => [22],
+        ]);
+
+        $this->withToken($pveKey['plain'])->postJson('/api/v1/agent/ingest', [
+            'metrics' => [
+                'cpu_usage' => 22.0,
+                'ram_usage' => 45.0,
+                'disk_usage' => 30.0,
+                'load_average' => '0.50, 0.40, 0.30',
+                'services' => ['ssh' => 'active'],
+            ],
+            'security' => [
+                'failed_ssh_last_min' => 0,
+                'top_attacker_ips' => [],
+                'fail2ban_banned_count' => 0,
+                'open_ports' => [22],
+                'modified_files' => [],
+            ],
+            'proxmox_guests' => [
+                [
+                    'vmid' => 101,
+                    'type' => 'qemu',
+                    'name' => 'web-laravel',
+                    'status' => 'running',
+                    'cpu_usage' => 18.5,
+                    'ram_usage' => 47.7,
+                    'disk_usage' => 0.0,
+                    'net_rx_kbps' => 120.4,
+                    'net_tx_kbps' => 45.2,
+                ],
+                [
+                    'vmid' => 103,
+                    'type' => 'lxc',
+                    'name' => 'sentinelpulse',
+                    'status' => 'running',
+                    'cpu_usage' => 5.0,
+                    'ram_usage' => 25.0,
+                    'disk_usage' => 32.0,
+                ],
+                [
+                    'vmid' => 105,
+                    'type' => 'qemu',
+                    'name' => 'n8n-learn-automation',
+                    'status' => 'stopped',
+                    'cpu_usage' => 0.0,
+                    'ram_usage' => 0.0,
+                    'disk_usage' => 0.0,
+                ],
+            ],
+        ])->assertOk();
+
+        $this->assertDatabaseHas('servers', [
+            'name' => 'web-laravel',
+            'hostname' => 'pve-qemu-101',
+            'api_key_prefix' => 'pve-sync',
+            'status' => 'online',
+        ]);
+        $this->assertDatabaseHas('servers', [
+            'name' => 'n8n-learn-automation',
+            'hostname' => 'pve-qemu-105',
+            'api_key_prefix' => 'pve-sync',
+            'status' => 'offline',
+        ]);
+        // sentinelpulse-lxc must remain a single full-agent record
+        $this->assertEquals(0, Server::query()->where('hostname', 'pve-lxc-103')->count());
+        $this->assertEquals(4, Server::query()->count());
+    }
 }

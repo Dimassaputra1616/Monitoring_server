@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -629,6 +630,115 @@ def collect_top_processes() -> list[dict[str, Any]]:
     return []
 
 
+def parse_proxmox_guests(
+    qemu_raw: str,
+    lxc_raw: str,
+    prev_counters: dict[str, dict[str, int]] | None = None,
+    dt_sec: float | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
+    guests: list[dict[str, Any]] = []
+    next_counters: dict[str, dict[str, int]] = {}
+    prev_map = prev_counters or {}
+
+    for guest_type, raw in (("qemu", qemu_raw), ("lxc", lxc_raw)):
+        if not raw.strip():
+            continue
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or "vmid" not in item:
+                continue
+            vmid = int(item.get("vmid", 0))
+            if vmid <= 0:
+                continue
+            key = f"{guest_type}-{vmid}"
+            name = str(item.get("name") or f"{guest_type}-{vmid}")[:100]
+            status = str(item.get("status") or "stopped").lower()
+            cpu_pct = round(min(100.0, max(0.0, float(item.get("cpu") or 0.0) * 100.0)), 2)
+            maxmem = int(item.get("maxmem") or 0)
+            mem = int(item.get("mem") or 0)
+            ram_pct = round((mem / maxmem) * 100.0, 2) if maxmem > 0 else 0.0
+            maxdisk = int(item.get("maxdisk") or 0)
+            disk = int(item.get("disk") or 0)
+            disk_pct = round((disk / maxdisk) * 100.0, 2) if maxdisk > 0 else 0.0
+            netin = int(item.get("netin") or 0)
+            netout = int(item.get("netout") or 0)
+            next_counters[key] = {"netin": netin, "netout": netout}
+
+            rx_kbps = 0.0
+            tx_kbps = 0.0
+            if dt_sec and dt_sec > 0.5 and key in prev_map and status == "running":
+                d_in = max(0, netin - int(prev_map[key].get("netin", 0)))
+                d_out = max(0, netout - int(prev_map[key].get("netout", 0)))
+                rx_kbps = round((d_in * 8.0) / (dt_sec * 1000.0), 2)
+                tx_kbps = round((d_out * 8.0) / (dt_sec * 1000.0), 2)
+
+            guests.append({
+                "vmid": vmid,
+                "type": guest_type,
+                "name": name,
+                "status": status,
+                "cpu_usage": cpu_pct,
+                "ram_usage": ram_pct,
+                "disk_usage": disk_pct,
+                "net_rx_kbps": rx_kbps,
+                "net_tx_kbps": tx_kbps,
+                "cpus": int(item.get("cpus") or 1),
+                "uptime": int(item.get("uptime") or 0),
+            })
+
+    guests.sort(key=lambda g: g["vmid"])
+    return guests, next_counters
+
+
+def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
+    if not shutil.which("pvesh"):
+        return []
+
+    node = socket.gethostname().split(".")[0]
+    rc_q, qemu_raw = run_cmd(["pvesh", "get", f"/nodes/{node}/qemu", "--output-format", "json"], timeout=4.0)
+    rc_l, lxc_raw = run_cmd(["pvesh", "get", f"/nodes/{node}/lxc", "--output-format", "json"], timeout=4.0)
+    if rc_q != 0 and rc_l != 0:
+        return []
+
+    state_path = Path(state_dir)
+    counter_file = state_path / "pve_net_counters.json"
+    prev_ts: float | None = None
+    prev_counters: dict[str, dict[str, int]] = {}
+    if counter_file.is_file():
+        try:
+            with counter_file.open("r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    prev_ts = float(loaded.get("ts", 0))
+                    if isinstance(loaded.get("guests"), dict):
+                        prev_counters = loaded["guests"]
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
+    now_ts = time.time()
+    dt_sec = (now_ts - prev_ts) if prev_ts and now_ts > prev_ts else None
+    guests, next_counters = parse_proxmox_guests(
+        qemu_raw if rc_q == 0 else "[]",
+        lxc_raw if rc_l == 0 else "[]",
+        prev_counters=prev_counters,
+        dt_sec=dt_sec,
+    )
+
+    try:
+        state_path.mkdir(parents=True, exist_ok=True)
+        with counter_file.open("w", encoding="utf-8") as fh:
+            json.dump({"ts": now_ts, "guests": next_counters}, fh)
+    except OSError:
+        pass
+
+    return guests
+
+
 def _is_valid_service_name(name: str) -> bool:
     return bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,49}", name))
 
@@ -795,6 +905,7 @@ def build_payload(cfg: dict[str, Any], init_baseline: bool = False) -> dict[str,
     tcp_stats = collect_tcp_states()
     containers = collect_docker_containers()
     top_processes = collect_top_processes()
+    proxmox_guests = collect_proxmox_guests(state_dir=cfg["state_dir"])
 
     payload: dict[str, Any] = {
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -835,6 +946,8 @@ def build_payload(cfg: dict[str, Any], init_baseline: bool = False) -> dict[str,
             "file_hashes": fim_stats["file_hashes"],
         },
     }
+    if proxmox_guests:
+        payload["proxmox_guests"] = proxmox_guests
     return payload
 
 

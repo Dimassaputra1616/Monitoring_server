@@ -62,6 +62,16 @@ class AgentIngestController extends Controller
             'security.modified_files.*' => ['string', 'max:500'],
             'security.file_hashes' => ['nullable', 'array'],
             'security.file_hashes.*' => ['string', 'size:64'],
+            'proxmox_guests' => ['nullable', 'array', 'max:200'],
+            'proxmox_guests.*.vmid' => ['required_with:proxmox_guests', 'integer', 'min:1'],
+            'proxmox_guests.*.type' => ['required_with:proxmox_guests', 'string', 'in:qemu,lxc'],
+            'proxmox_guests.*.name' => ['required_with:proxmox_guests', 'string', 'max:100'],
+            'proxmox_guests.*.status' => ['required_with:proxmox_guests', 'string', 'max:30'],
+            'proxmox_guests.*.cpu_usage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'proxmox_guests.*.ram_usage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'proxmox_guests.*.disk_usage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'proxmox_guests.*.net_rx_kbps' => ['nullable', 'numeric', 'min:0'],
+            'proxmox_guests.*.net_tx_kbps' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         /** @var Server $server */

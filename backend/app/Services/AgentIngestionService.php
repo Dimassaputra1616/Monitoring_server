@@ -228,7 +228,12 @@ class AgentIngestionService
         $server->last_seen_at = now();
         $server->save();
 
-        // 6. Evaluate Alert Rules & Dispatch Webhooks
+        // 6. Sync Proxmox QEMU/LXC guests (agentless) if reported by a PVE host
+        if (! empty($payload['proxmox_guests']) && is_array($payload['proxmox_guests'])) {
+            $this->syncProxmoxGuests($server, $payload['proxmox_guests'], $recordedAt);
+        }
+
+        // 7. Evaluate Alert Rules & Dispatch Webhooks
         $alertsTriggered = $this->alertEvaluator->evaluateIngestion(
             server: $server,
             latestLog: $metricLog,
@@ -245,6 +250,101 @@ class AgentIngestionService
             'alerts_triggered' => $alertsTriggered,
             'security_events_created' => $eventsCreated,
         ];
+    }
+
+    /**
+     * Auto-provision/update agentless server entries for Proxmox QEMU/LXC guests.
+     *
+     * @param  list<array<string, mixed>>  $guests
+     */
+    private function syncProxmoxGuests(Server $hostServer, array $guests, Carbon $recordedAt): void
+    {
+        $fullAgentNames = Server::query()
+            ->where('api_key_prefix', '!=', 'pve-sync')
+            ->pluck('name')
+            ->map(fn (string $n) => strtolower($n))
+            ->all();
+
+        foreach ($guests as $guest) {
+            if (! is_array($guest)) {
+                continue;
+            }
+
+            $vmid = (int) ($guest['vmid'] ?? 0);
+            if ($vmid <= 0) {
+                continue;
+            }
+
+            $type = ($guest['type'] ?? 'qemu') === 'lxc' ? 'lxc' : 'qemu';
+            $name = trim((string) ($guest['name'] ?? "{$type}-{$vmid}"));
+            $lowerName = strtolower($name);
+
+            // Never clobber or duplicate a guest that already runs its own dedicated SentinelPulse agent
+            if (
+                in_array($lowerName, $fullAgentNames, true)
+                || in_array("{$lowerName}-lxc", $fullAgentNames, true)
+            ) {
+                continue;
+            }
+
+            $hostnameKey = "pve-{$type}-{$vmid}";
+            $serviceKey = $type === 'lxc' ? 'lxc' : 'qemu-kvm';
+
+            $guestServer = Server::query()
+                ->where('api_key_prefix', 'pve-sync')
+                ->where('hostname', $hostnameKey)
+                ->first();
+
+            if (! $guestServer) {
+                $guestServer = new Server([
+                    'hostname' => $hostnameKey,
+                    'api_key_hash' => hash('sha256', "pve-sync:{$hostServer->id}:{$hostnameKey}"),
+                    'api_key_prefix' => 'pve-sync',
+                    'monitored_services' => [$serviceKey],
+                    'allowed_ports' => [],
+                    'watched_files' => [],
+                ]);
+            }
+
+            $isRunning = strtolower((string) ($guest['status'] ?? '')) === 'running';
+            $cpu = round(min(100, max(0, (float) ($guest['cpu_usage'] ?? 0))), 2);
+            $ram = round(min(100, max(0, (float) ($guest['ram_usage'] ?? 0))), 2);
+            $disk = round(min(100, max(0, (float) ($guest['disk_usage'] ?? 0))), 2);
+            $rxKbps = max(0, (float) ($guest['net_rx_kbps'] ?? 0));
+            $txKbps = max(0, (float) ($guest['net_tx_kbps'] ?? 0));
+
+            $guestServer->name = $name;
+            $guestServer->ip_address = $guestServer->ip_address ?: $hostServer->ip_address;
+            $guestServer->status = match (true) {
+                ! $isRunning => 'offline',
+                $cpu >= 95 || $ram >= 95 => 'critical',
+                $cpu >= 85 || $ram >= 85 => 'warning',
+                default => 'online',
+            };
+            if ($isRunning) {
+                $guestServer->last_seen_at = now();
+            }
+            $guestServer->save();
+
+            if ($isRunning) {
+                MetricLog::query()->create([
+                    'server_id' => $guestServer->id,
+                    'cpu_usage' => $cpu,
+                    'ram_usage' => $ram,
+                    'disk_usage' => $disk,
+                    'swap_usage' => 0,
+                    'load_average' => "VMID {$vmid} ({$type})",
+                    'net_rx_kbps' => $rxKbps,
+                    'net_tx_kbps' => $txKbps,
+                    'net_errors' => 0,
+                    'tcp_established' => 0,
+                    'tcp_time_wait' => 0,
+                    'services_status' => [$serviceKey => 'active'],
+                    'network_interfaces' => [],
+                    'created_at' => $recordedAt,
+                ]);
+            }
+        }
     }
 
     /**

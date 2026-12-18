@@ -153,6 +153,22 @@ SYN-RECV   0      0      10.0.0.5:443        185.220.101.4:33211
         finally:
             agent.run_cmd = orig_run_cmd
 
+    def test_parse_proxmox_guests(self) -> None:
+        qemu_json = '[{"vmid":101,"name":"web-laravel","status":"running","cpu":0.25,"cpus":2,"mem":4294967296,"maxmem":8589934592,"disk":0,"maxdisk":107374182400,"netin":100000,"netout":50000,"uptime":1200}]'
+        lxc_json = '[{"vmid":103,"name":"sentinelpulse","status":"running","cpu":0.1,"cpus":4,"mem":1073741824,"maxmem":4294967296,"disk":0,"maxdisk":34359738368,"netin":0,"netout":0,"uptime":3600}]'
+        guests, counters = agent.parse_proxmox_guests(
+            qemu_json,
+            lxc_json,
+            prev_counters={"qemu-101": {"netin": 40000, "netout": 20000}},
+            dt_sec=60.0,
+        )
+        self.assertEqual(len(guests), 2)
+        self.assertEqual(guests[0]["vmid"], 101)
+        self.assertEqual(guests[0]["cpu_usage"], 25.0)
+        self.assertEqual(guests[0]["ram_usage"], 50.0)
+        self.assertEqual(guests[0]["rx_kbps"] if "rx_kbps" in guests[0] else guests[0]["net_rx_kbps"], 8.0)
+        self.assertEqual(counters["qemu-101"]["netin"], 100000)
+
 
 if __name__ == "__main__":
     unittest.main()
