@@ -253,6 +253,25 @@ export interface NetworkDiagnosticResult {
 }
 export type ProbeStatus = "up" | "degraded" | "down" | "unknown";
 
+export interface SnmpInterfaceStat {
+  index: number;
+  name: string;
+  status: "up" | "down" | string;
+  speed_mbps: number;
+  rx_kbps: number;
+  tx_kbps: number;
+  in_octets: number;
+  out_octets: number;
+}
+
+export interface SnmpSnapshot {
+  sys_name?: string;
+  sys_descr?: string;
+  uptime?: string;
+  interfaces?: SnmpInterfaceStat[];
+  updated_at?: string;
+}
+
 export interface NetworkTargetItem {
   id: string;
   server_id: string | null;
@@ -269,6 +288,7 @@ export interface NetworkTargetItem {
   last_status_code: number | null;
   ssl_days_remaining: number | null;
   last_error: string | null;
+  snmp_snapshot?: SnmpSnapshot | null;
   last_checked_at: string | null;
   is_active: boolean;
   server?: Pick<ServerNode, "id" | "name" | "ip_address"> | null;

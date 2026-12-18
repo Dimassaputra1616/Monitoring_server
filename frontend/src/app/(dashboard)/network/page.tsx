@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Activity, Network, Play, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
+import { Activity, Network, Play, Plus, RefreshCw, Router, Terminal, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { formatRelativeTime, formatShortTimestamp } from "@/lib/format";
@@ -87,6 +87,7 @@ export default function NetworkMonitoringPage() {
   const [diagResult, setDiagResult] = useState<NetworkDiagnosticResult | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<NetworkTargetItem | null>(null);
+  const [probeFilter, setProbeFilter] = useState<"all" | "snmp">("all");
   const [targetLogs, setTargetLogs] = useState<NetworkTargetLogsResponse | null>(null);
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
   const [latencyHoverIdx, setLatencyHoverIdx] = useState<number | null>(null);
@@ -408,10 +409,30 @@ export default function NetworkMonitoringPage() {
 
       {/* Probe Targets Table */}
       <section className="rounded-lg border border-[#e4e7ec] bg-white overflow-x-auto">
-        <div className="border-b border-[#e4e7ec] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e7ec] px-4 py-3">
           <h2 className="text-sm font-semibold text-[#111827]">
             Synthetic Network Probes ({data.targets.length})
           </h2>
+          <div className="inline-flex rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setProbeFilter("all")}
+              className={`rounded px-2.5 py-1 font-medium ${
+                probeFilter === "all" ? "bg-white text-[#111827] shadow-xs" : "text-[#3f4a5a]"
+              }`}
+            >
+              All Probes ({data.targets.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setProbeFilter("snmp")}
+              className={`rounded px-2.5 py-1 font-medium ${
+                probeFilter === "snmp" ? "bg-white text-[#111827] shadow-xs" : "text-[#3f4a5a]"
+              }`}
+            >
+              SNMP Devices ({data.targets.filter((t) => t.probe_type === "snmp").length})
+            </button>
+          </div>
         </div>
         <table className="w-full text-left text-xs">
           <thead>
@@ -426,7 +447,9 @@ export default function NetworkMonitoringPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#e4e7ec]">
-            {data.targets.map((t) => {
+            {data.targets
+              .filter((t) => (probeFilter === "snmp" ? t.probe_type === "snmp" : true))
+              .map((t) => {
               const isSelected = selectedTarget?.id === t.id;
               return (
                 <tr
@@ -672,6 +695,77 @@ export default function NetworkMonitoringPage() {
                   </>
                 );
               })()}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SNMP Device Info & Interface Ports for Selected SNMP Target */}
+      {selectedTarget && selectedTarget.probe_type === "snmp" && (
+        <section className="rounded-lg border border-[#e4e7ec] bg-white p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#111827]">
+                <Router className="h-4 w-4 text-[#3f4a5a]" aria-hidden="true" />
+                SNMP Device Telemetry — {selectedTarget.snmp_snapshot?.sys_name || selectedTarget.name}
+              </h2>
+              {selectedTarget.snmp_snapshot?.sys_descr && (
+                <p className="mt-0.5 font-mono text-[11px] text-[#3f4a5a]">
+                  {selectedTarget.snmp_snapshot.sys_descr}
+                </p>
+              )}
+            </div>
+            {selectedTarget.snmp_snapshot?.uptime && (
+              <span className="rounded-md border border-[#e4e7ec] bg-[#f9fafb] px-2.5 py-1 font-mono text-[11px] text-[#111827]">
+                Uptime: {selectedTarget.snmp_snapshot.uptime}
+              </span>
+            )}
+          </div>
+
+          {!selectedTarget.snmp_snapshot?.interfaces || selectedTarget.snmp_snapshot.interfaces.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[#e4e7ec] bg-[#f9fafb] p-4 text-center text-xs text-[#3f4a5a]">
+              No SNMP interface ports collected yet. Click Probe to poll this device.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-mono text-xs">
+                <thead>
+                  <tr className="border-b border-[#e4e7ec] bg-[#f9fafb] text-[11px] text-[#3f4a5a]">
+                    <th className="px-3 py-2 font-medium">PORT / INTERFACE</th>
+                    <th className="px-3 py-2 font-medium">LINK</th>
+                    <th className="px-3 py-2 font-medium text-right">SPEED</th>
+                    <th className="px-3 py-2 font-medium text-right">RX</th>
+                    <th className="px-3 py-2 font-medium text-right">TX</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e4e7ec]">
+                  {selectedTarget.snmp_snapshot.interfaces.map((iface) => (
+                    <tr key={iface.index} className="hover:bg-[#f9fafb]">
+                      <td className="px-3 py-2 font-medium text-[#111827]">{iface.name}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase ${
+                            iface.status === "up"
+                              ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : "border border-[#e4e7ec] bg-[#f3f4f6] text-[#3f4a5a]"
+                          }`}
+                        >
+                          {iface.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right text-[#334155]">
+                        {iface.speed_mbps > 0 ? `${iface.speed_mbps} Mbps` : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-right text-[#111827]">
+                        {formatKbps(iface.rx_kbps)}
+                      </td>
+                      <td className="px-3 py-2 text-right text-[#334155]">
+                        {formatKbps(iface.tx_kbps)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </section>

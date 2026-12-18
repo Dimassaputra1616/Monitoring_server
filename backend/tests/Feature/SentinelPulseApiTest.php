@@ -853,25 +853,51 @@ class SentinelPulseApiTest extends TestCase
 
     public function test_network_dns_snmp_probes_and_on_demand_diagnostics(): void
     {
-        Process::fake([
-            'snmpget *' => Process::result(output: 'SNMPv2-MIB::sysDescr.0 = STRING: RouterOS MikroTik RB5009'),
-            'traceroute *' => Process::result(output: " 1  192.168.1.1  0.452 ms\n 2  1.1.1.1  4.120 ms"),
-        ]);
+        Process::fake(function ($process) {
+            $cmd = is_array($process->command) ? implode(' ', $process->command) : (string) $process->command;
+            if (str_contains($cmd, 'snmpget')) {
+                return Process::result(output: "Cisco IOS Software, C2960X\n45 days, 02:10:00.00\ncore-sw-01.lan");
+            }
+            if (str_contains($cmd, '1.3.6.1.2.1.2.2.1.2')) {
+                return Process::result(output: ".1.3.6.1.2.1.2.2.1.2.1 GigabitEthernet0/0\n.1.3.6.1.2.1.2.2.1.2.2 GigabitEthernet0/1");
+            }
+            if (str_contains($cmd, '1.3.6.1.2.1.2.2.1.8')) {
+                return Process::result(output: ".1.3.6.1.2.1.2.2.1.8.1 1\n.1.3.6.1.2.1.2.2.1.8.2 2");
+            }
+            if (str_contains($cmd, '1.3.6.1.2.1.2.2.1.5')) {
+                return Process::result(output: ".1.3.6.1.2.1.2.2.1.5.1 1000000000\n.1.3.6.1.2.1.2.2.1.5.2 1000000000");
+            }
+            if (str_contains($cmd, '1.3.6.1.2.1.2.2.1.10')) {
+                return Process::result(output: ".1.3.6.1.2.1.2.2.1.10.1 12500000\n.1.3.6.1.2.1.2.2.1.10.2 0");
+            }
+            if (str_contains($cmd, '1.3.6.1.2.1.2.2.1.16')) {
+                return Process::result(output: ".1.3.6.1.2.1.2.2.1.16.1 8400000\n.1.3.6.1.2.1.2.2.1.16.2 0");
+            }
+            if (str_contains($cmd, 'traceroute')) {
+                return Process::result(output: " 1  192.168.1.1  0.452 ms\n 2  1.1.1.1  4.120 ms");
+            }
+
+            return Process::result(output: '');
+        });
 
         $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
         $viewer = User::factory()->create(['role' => User::ROLE_VIEWER]);
 
-        // Create SNMP target (MikroTik router) & probe it
-        $snmpRes = $this->actingAs($operator, 'sanctum')
+        // Create SNMP target (Cisco switch) & probe it
+        $this->actingAs($operator, 'sanctum')
             ->postJson('/api/v1/network/targets', [
-                'name' => 'Core MikroTik',
+                'name' => 'Core Cisco Switch',
                 'probe_type' => 'snmp',
                 'target_host' => 'public@192.168.1.1',
                 'run_initial_probe' => true,
             ])
             ->assertCreated()
             ->assertJsonPath('data.probe_type', 'snmp')
-            ->assertJsonPath('data.target_port', 161);
+            ->assertJsonPath('data.target_port', 161)
+            ->assertJsonPath('data.snmp_snapshot.sys_name', 'core-sw-01.lan')
+            ->assertJsonPath('data.snmp_snapshot.interfaces.0.name', 'GigabitEthernet0/0')
+            ->assertJsonPath('data.snmp_snapshot.interfaces.0.status', 'up')
+            ->assertJsonPath('data.snmp_snapshot.interfaces.1.status', 'down');
 
         // Create DNS target
         $this->actingAs($operator, 'sanctum')

@@ -27,6 +27,7 @@ class NetworkTarget extends Model
         'last_status_code',
         'ssl_days_remaining',
         'last_error',
+        'snmp_snapshot',
         'last_checked_at',
         'is_active',
     ];
@@ -42,6 +43,7 @@ class NetworkTarget extends Model
             'last_packet_loss' => 'float',
             'last_status_code' => 'integer',
             'ssl_days_remaining' => 'integer',
+            'snmp_snapshot' => 'array',
             'last_checked_at' => 'datetime',
             'is_active' => 'boolean',
         ];
