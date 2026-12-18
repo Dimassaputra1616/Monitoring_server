@@ -37,17 +37,13 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#121212] px-4 py-10">
-      {/* Dual-Monitor Setup Backdrop Image (full uncropped with seamless edge vignette) */}
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#0d0d0e] px-4 py-10">
+      {/* Dual-Monitor Setup Backdrop Image (16:9 full-bleed responsive) */}
       <img
         src="/images/login-backdrop.jpg"
         alt=""
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full object-contain object-center"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_55%,#121212_95%)]"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
       />
 
       {/* Translucent Top Navigation Bar */}
