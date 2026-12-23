@@ -192,6 +192,26 @@ class ServerController extends Controller
         ], 201);
     }
 
+    public function sshAudit(Request $request, Server $server): JsonResponse
+    {
+        $validated = $request->validate([
+            'ssh_user' => ['required', 'string', 'max:64'],
+            'host' => ['required', 'string', 'max:255'],
+            'port' => ['required', 'integer', 'min:1', 'max:65535'],
+        ]);
+
+        ActivityLogger::record(
+            $request,
+            'server.web_ssh_opened',
+            "Opened Web SSH session as {$validated['ssh_user']}@{$validated['host']}:{$validated['port']} on {$server->name}.",
+            'server',
+            $server->id,
+            metadata: $validated,
+        );
+
+        return response()->json(['status' => 'logged']);
+    }
+
     public function update(Request $request, Server $server): JsonResponse
     {
         $validated = $request->validate([

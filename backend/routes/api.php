@@ -61,6 +61,7 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/servers/{server}/commands/ban-ip', [ServerController::class, 'banIp']);
             Route::post('/servers/{server}/commands/unban-ip', [ServerController::class, 'unbanIp']);
             Route::post('/servers/{server}/commands/restart-service', [ServerController::class, 'restartService']);
+            Route::post('/servers/{server}/ssh-audit', [ServerController::class, 'sshAudit']);
 
             Route::patch('/security-events/{securityEvent}/resolve', [SecurityEventController::class, 'resolve']);
             Route::post('/security-events/ai-summary', [SecurityEventController::class, 'generateAiSummary']);

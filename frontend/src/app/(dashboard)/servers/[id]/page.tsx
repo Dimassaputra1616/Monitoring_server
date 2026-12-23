@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, RotateCcw, ShieldAlert, ShieldBan } from "lucide-react";
+import { ArrowLeft, Box, CheckCircle2, Cpu, KeyRound, Pencil, RefreshCw, RotateCcw, ShieldAlert, ShieldBan, Terminal } from "lucide-react";
 import { api } from "@/lib/api";
 import { useVisibilityPolling } from "@/lib/use-visibility-polling";
 import { useAuth } from "@/lib/auth-context";
@@ -24,6 +24,7 @@ import { TelemetryChart } from "@/components/TelemetryChart";
 import { ProvisionServerModal } from "@/components/ProvisionServerModal";
 import { EditServerModal } from "@/components/EditServerModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { WebSshTerminal } from "@/components/WebSshTerminal";
 
 export default function ServerDetailPage() {
   const { user } = useAuth();
@@ -40,6 +41,7 @@ export default function ServerDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingOpen, setEditingOpen] = useState(false);
+  const [sshOpen, setSshOpen] = useState(false);
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [pendingMitigation, setPendingMitigation] = useState<
@@ -79,7 +81,7 @@ export default function ServerDetailPage() {
   useVisibilityPolling(
     loadDetail,
     20000,
-    !editingOpen && !confirmRotateOpen && pendingMitigation === null && rotatedProvisioning === null
+    !editingOpen && !sshOpen && !confirmRotateOpen && pendingMitigation === null && rotatedProvisioning === null
   );
 
   const handleApprovePorts = async () => {
@@ -169,6 +171,16 @@ export default function ServerDetailPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {canOperate && (
+            <button
+              type="button"
+              onClick={() => setSshOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1f2937]"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              SSH Terminal
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setEditingOpen(true)}
@@ -676,6 +688,14 @@ export default function ServerDetailPage() {
         busy={mitigationBusy}
         onCancel={() => setPendingMitigation(null)}
         onConfirm={() => void handleConfirmMitigation()}
+      />
+
+      <WebSshTerminal
+        isOpen={sshOpen}
+        serverId={server.id}
+        serverName={server.name}
+        defaultHost={server.ip_address || server.hostname || ""}
+        onClose={() => setSshOpen(false)}
       />
     </div>
   );
