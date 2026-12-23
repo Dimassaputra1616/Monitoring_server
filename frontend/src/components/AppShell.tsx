@@ -18,9 +18,16 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
-const NAV_ITEMS = [
+const NAV_ITEMS: Array<{
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  adminOnly?: boolean;
+  operateOnly?: boolean;
+}> = [
   { href: "/", label: "Overview", icon: Activity },
   { href: "/servers", label: "Servers", icon: Server },
+  { href: "/terminal", label: "SSH Terminal", icon: Terminal, operateOnly: true },
   { href: "/network", label: "Network", icon: Globe },
   { href: "/security", label: "Security", icon: ShieldAlert },
   { href: "/directory", label: "Directory (AD)", icon: Users },
@@ -163,7 +170,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="hidden md:block px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#475467]">
               Navigation
             </div>
-            {NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === "admin").map((item) => {
+            {NAV_ITEMS.filter((item) => {
+              if (item.adminOnly && user?.role !== "admin") return false;
+              if (item.operateOnly && user?.role !== "admin" && user?.role !== "operator") return false;
+              return true;
+            }).map((item) => {
               const Icon = item.icon;
               const active = isNavActive(item.href);
               return (

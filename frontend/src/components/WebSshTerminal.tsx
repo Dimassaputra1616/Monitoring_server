@@ -6,15 +6,17 @@ import { AUTH_TOKEN_KEY } from "@/lib/api";
 import "@xterm/xterm/css/xterm.css";
 
 interface WebSshTerminalProps {
-  isOpen: boolean;
+  isOpen?: boolean;
+  embedded?: boolean;
   serverId: string;
   serverName: string;
   defaultHost: string;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export function WebSshTerminal({
-  isOpen,
+  isOpen = true,
+  embedded = false,
   serverId,
   serverName,
   defaultHost,
@@ -198,14 +200,14 @@ export function WebSshTerminal({
     setStatus("closed");
   };
 
-  return (
+  const content = (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Web SSH Terminal — ${serverName}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className={
+        embedded
+          ? "flex h-[calc(100vh-13.5rem)] min-h-[520px] w-full flex-col overflow-hidden rounded-lg border border-[#e4e7ec] bg-white"
+          : "flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#e4e7ec] bg-white shadow-2xl"
+      }
     >
-      <div className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#e4e7ec] bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#e4e7ec] px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -244,14 +246,16 @@ export function WebSshTerminal({
                 Disconnect
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close SSH Terminal"
-              className="rounded p-1 text-[#3f4a5a] hover:bg-[#f9fafb] hover:text-[#111827]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!embedded && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close SSH Terminal"
+                className="rounded p-1 text-[#3f4a5a] hover:bg-[#f9fafb] hover:text-[#111827]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -364,7 +368,21 @@ export function WebSshTerminal({
           ref={termContainerRef}
           className="flex-1 overflow-hidden bg-[#0b0f17] p-2"
         />
-      </div>
+    </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Web SSH Terminal — ${serverName}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      {content}
     </div>
   );
 }
