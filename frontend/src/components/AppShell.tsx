@@ -14,6 +14,7 @@ import {
   Settings,
   ShieldAlert,
   Terminal,
+  Users,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { href: "/servers", label: "Servers", icon: Server },
   { href: "/network", label: "Network", icon: Globe },
   { href: "/security", label: "Security", icon: ShieldAlert },
+  { href: "/directory", label: "Directory (AD)", icon: Users },
   { href: "/alerts", label: "Alerts", icon: Bell },
   { href: "/audit", label: "Audit Log", icon: ClipboardList, adminOnly: true },
   { href: "/settings", label: "Settings", icon: Settings },

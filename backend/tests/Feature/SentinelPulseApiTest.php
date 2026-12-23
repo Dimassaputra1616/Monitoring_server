@@ -1171,4 +1171,71 @@ class SentinelPulseApiTest extends TestCase
         $this->assertEquals(0, Server::query()->where('hostname', 'pve-lxc-103')->count());
         $this->assertEquals(4, Server::query()->count());
     }
+
+    public function test_active_directory_endpoints_enforce_rbac_and_validation(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $operator = User::factory()->create(['role' => User::ROLE_OPERATOR]);
+
+        $this->mock(\App\Services\ActiveDirectoryService::class, function ($mock): void {
+            $mock->shouldReceive('overview')->once()->andReturn([
+                'domain' => [
+                    'enabled' => true,
+                    'connected' => true,
+                    'error' => null,
+                    'realm' => 'CORP.LOCAL',
+                    'netbios' => 'CORP',
+                    'base_dn' => 'DC=corp,DC=local',
+                    'host' => '10.62.38.216',
+                    'port' => 636,
+                    'use_tls' => true,
+                ],
+                'summary' => ['users' => 1, 'enabled_users' => 1, 'locked_users' => 0, 'groups' => 1, 'computers' => 1],
+                'users' => [],
+                'groups' => [],
+                'computers' => [],
+            ]);
+            $mock->shouldReceive('createUser')->once()->andReturn([
+                'dn' => 'CN=Budi Santoso,CN=Users,DC=corp,DC=local',
+                'sam_account_name' => 'budi',
+                'display_name' => 'Budi Santoso',
+                'user_principal_name' => 'budi@corp.local',
+            ]);
+            $mock->shouldReceive('setUserEnabled')->once()->with('budi', false);
+            $mock->shouldReceive('resetPassword')->once()->with('budi', 'NewPass@2026!');
+        });
+
+        $this->actingAs($operator, 'sanctum')
+            ->getJson('/api/v1/ad/overview')
+            ->assertOk()
+            ->assertJsonPath('domain.realm', 'CORP.LOCAL');
+
+        // Operator cannot mutate AD users
+        $this->actingAs($operator, 'sanctum')
+            ->postJson('/api/v1/ad/users', [
+                'username' => 'budi',
+                'display_name' => 'Budi Santoso',
+                'password' => 'StrongPass@2026!',
+            ])
+            ->assertStatus(403);
+
+        // Admin can create, disable, and reset password
+        $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/v1/ad/users', [
+                'username' => 'budi',
+                'display_name' => 'Budi Santoso',
+                'password' => 'StrongPass@2026!',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.sam_account_name', 'budi');
+
+        $this->actingAs($admin, 'sanctum')
+            ->patchJson('/api/v1/ad/users/budi/status', ['enabled' => false])
+            ->assertOk()
+            ->assertJsonPath('enabled', false);
+
+        $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/v1/ad/users/budi/reset-password', ['password' => 'NewPass@2026!'])
+            ->assertOk();
+    }
 }

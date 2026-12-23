@@ -357,3 +357,62 @@ export interface NetworkTargetLogsResponse {
     packet_loss: number;
   }>;
 }
+
+export interface ActiveDirectoryUser {
+  dn: string;
+  sam_account_name: string;
+  display_name: string;
+  user_principal_name: string;
+  email: string | null;
+  department: string | null;
+  title: string | null;
+  enabled: boolean;
+  locked: boolean;
+  groups: string[];
+  last_logon: string | null;
+  created_at: string | null;
+}
+
+export interface ActiveDirectoryGroup {
+  dn: string;
+  name: string;
+  description: string | null;
+  members_count: number;
+  members: string[];
+}
+
+export interface ActiveDirectoryComputer {
+  dn: string;
+  name: string;
+  dns_host_name: string | null;
+  os: string | null;
+  os_version: string | null;
+  enabled: boolean;
+  is_dc: boolean;
+  last_logon: string | null;
+  created_at: string | null;
+}
+
+export interface ActiveDirectoryOverviewResponse {
+  domain: {
+    enabled: boolean;
+    connected: boolean;
+    error: string | null;
+    realm: string;
+    netbios: string;
+    base_dn: string;
+    host: string;
+    port: number;
+    use_tls: boolean;
+  };
+  summary: {
+    users: number;
+    enabled_users: number;
+    locked_users: number;
+    groups: number;
+    computers: number;
+  };
+  users: ActiveDirectoryUser[];
+  groups: ActiveDirectoryGroup[];
+  computers: ActiveDirectoryComputer[];
+}

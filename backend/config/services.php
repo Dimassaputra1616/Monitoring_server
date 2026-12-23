@@ -43,4 +43,16 @@ return [
         'timeout' => (int) env('AI_TIMEOUT_SECONDS', 25),
     ],
 
+    'ad' => [
+        'enabled' => filter_var(env('AD_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+        'host' => env('AD_HOST', '10.62.38.216'),
+        'port' => (int) env('AD_PORT', 636),
+        'use_tls' => filter_var(env('AD_USE_TLS', true), FILTER_VALIDATE_BOOLEAN),
+        'realm' => env('AD_REALM', 'CORP.LOCAL'),
+        'netbios' => env('AD_NETBIOS', 'CORP'),
+        'base_dn' => env('AD_BASE_DN', 'DC=corp,DC=local'),
+        'bind_dn' => env('AD_BIND_DN', 'CN=Administrator,CN=Users,DC=corp,DC=local'),
+        'bind_password' => env('AD_BIND_PASSWORD', ''),
+    ],
+
 ];

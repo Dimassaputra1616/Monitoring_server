@@ -44,6 +44,15 @@ services:
       SESSION_DRIVER: database
       QUEUE_CONNECTION: database
       PHP_CLI_SERVER_WORKERS: ${PHP_CLI_SERVER_WORKERS:-4}
+      AD_ENABLED: ${AD_ENABLED:-true}
+      AD_HOST: ${AD_HOST:-10.62.38.216}
+      AD_PORT: ${AD_PORT:-636}
+      AD_USE_TLS: ${AD_USE_TLS:-true}
+      AD_REALM: ${AD_REALM:-CORP.LOCAL}
+      AD_NETBIOS: ${AD_NETBIOS:-CORP}
+      AD_BASE_DN: ${AD_BASE_DN:-DC=corp,DC=local}
+      AD_BIND_DN: ${AD_BIND_DN:-CN=Administrator,CN=Users,DC=corp,DC=local}
+      AD_BIND_PASSWORD: ${AD_BIND_PASSWORD:-SentinelAD@2026!}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     command: >

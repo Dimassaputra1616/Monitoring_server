@@ -1,4 +1,5 @@
 import type {
+  ActiveDirectoryOverviewResponse,
   ActivityLogItem,
   AgentCommandItem,
   AlertLogItem,
@@ -397,6 +398,83 @@ export const api = {
     if (params.search) qs.set("search", params.search);
     qs.set("format", format);
     return downloadExport(`/activity-logs/export?${qs.toString()}`, `sentinelpulse-audit-logs.${format}`);
+  },
+
+  getAdOverview() {
+    return request<ActiveDirectoryOverviewResponse>("/ad/overview");
+  },
+
+  createAdUser(input: {
+    username: string;
+    display_name: string;
+    password: string;
+    email?: string;
+    department?: string;
+    title?: string;
+    group?: string;
+  }) {
+    return request<{ data: Record<string, unknown> }>("/ad/users", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  toggleAdUserStatus(username: string, enabled: boolean) {
+    return request<{ status: string; enabled: boolean }>(
+      `/ad/users/${encodeURIComponent(username)}/status`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      }
+    );
+  },
+
+  unlockAdUser(username: string) {
+    return request<{ status: string }>(
+      `/ad/users/${encodeURIComponent(username)}/unlock`,
+      { method: "POST" }
+    );
+  },
+
+  resetAdUserPassword(username: string, password: string) {
+    return request<{ status: string }>(
+      `/ad/users/${encodeURIComponent(username)}/reset-password`,
+      {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      }
+    );
+  },
+
+  deleteAdUser(username: string) {
+    return request<{ status: string }>(
+      `/ad/users/${encodeURIComponent(username)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  createAdGroup(input: { name: string; description?: string }) {
+    return request<{ data: Record<string, unknown> }>("/ad/groups", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  addAdGroupMember(group: string, username: string) {
+    return request<{ status: string }>(
+      `/ad/groups/${encodeURIComponent(group)}/members`,
+      {
+        method: "POST",
+        body: JSON.stringify({ username }),
+      }
+    );
+  },
+
+  removeAdGroupMember(group: string, username: string) {
+    return request<{ status: string }>(
+      `/ad/groups/${encodeURIComponent(group)}/members/${encodeURIComponent(username)}`,
+      { method: "DELETE" }
+    );
   },
 };
 

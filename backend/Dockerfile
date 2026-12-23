@@ -8,15 +8,19 @@ RUN apk add --no-cache \
     libzip-dev \
     net-snmp-tools \
     oniguruma-dev \
+    openldap-dev \
     unzip \
     && docker-php-ext-install \
     bcmath \
     intl \
+    ldap \
     mbstring \
     pcntl \
     pdo_pgsql \
     pgsql \
     zip \
+    && mkdir -p /etc/openldap \
+    && echo "TLS_REQCERT allow" >> /etc/openldap/ldap.conf \
     && { \
         echo 'opcache.enable=1'; \
         echo 'opcache.enable_cli=1'; \

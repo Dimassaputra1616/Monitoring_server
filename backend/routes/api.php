@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\ActivityLogController;
+use App\Http\Controllers\Api\V1\ActiveDirectoryController;
 use App\Http\Controllers\Api\V1\AgentIngestController;
 use App\Http\Controllers\Api\V1\AlertRuleController;
 use App\Http\Controllers\Api\V1\AuthController;
@@ -46,6 +47,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/network/overview', [NetworkController::class, 'overview']);
         Route::get('/network/targets', [NetworkController::class, 'indexTargets']);
         Route::get('/network/targets/{target}/logs', [NetworkController::class, 'targetLogs']);
+        Route::get('/ad/overview', [ActiveDirectoryController::class, 'overview']);
 
         // Operational & Mutation Endpoints (Admin & Operator only)
         Route::middleware('role:admin,operator')->group(function (): void {
@@ -80,6 +82,16 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/users/{user}', [UserController::class, 'destroy']);
             Route::get('/activity-logs', [ActivityLogController::class, 'index']);
             Route::get('/activity-logs/export', [ActivityLogController::class, 'export']);
+
+            // Active Directory Domain Controller Management (Admin only)
+            Route::post('/ad/users', [ActiveDirectoryController::class, 'storeUser']);
+            Route::patch('/ad/users/{username}/status', [ActiveDirectoryController::class, 'toggleUserStatus']);
+            Route::post('/ad/users/{username}/unlock', [ActiveDirectoryController::class, 'unlockUser']);
+            Route::post('/ad/users/{username}/reset-password', [ActiveDirectoryController::class, 'resetPassword']);
+            Route::delete('/ad/users/{username}', [ActiveDirectoryController::class, 'destroyUser']);
+            Route::post('/ad/groups', [ActiveDirectoryController::class, 'storeGroup']);
+            Route::post('/ad/groups/{group}/members', [ActiveDirectoryController::class, 'addGroupMember']);
+            Route::delete('/ad/groups/{group}/members/{username}', [ActiveDirectoryController::class, 'removeGroupMember']);
         });
     });
 });
