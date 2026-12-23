@@ -741,6 +741,38 @@ def _parse_qemu_guest_agent_ips(raw: str) -> str | None:
     return None
 
 
+def _warm_local_arp_cache() -> None:
+    if not shutil.which("ip"):
+        return
+    rc, out = run_cmd(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=2.0)
+    if rc != 0:
+        return
+    subnets: list[ipaddress.IPv4Network] = []
+    for line in out.splitlines():
+        m = re.search(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", line)
+        if not m:
+            continue
+        try:
+            net = ipaddress.ip_network(m.group(1), strict=False)
+        except ValueError:
+            continue
+        if isinstance(net, ipaddress.IPv4Network) and net.prefixlen >= 22 and not net.is_loopback:
+            subnets.append(net)
+    if not subnets:
+        return
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for net in subnets[:3]:
+            for host_ip in net.hosts():
+                try:
+                    sock.sendto(b"", (str(host_ip), 9))
+                except OSError:
+                    pass
+    finally:
+        sock.close()
+    time.sleep(0.4)
+
+
 def _collect_arp_mac_to_ip() -> dict[str, str]:
     mapping: dict[str, str] = {}
     if not shutil.which("ip"):
@@ -862,6 +894,7 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
 
     ip_cache_dirty = False
     arp_map: dict[str, str] | None = None
+    arp_warmed = False
     for g in guests:
         key = f"{g['type']}-{g['vmid']}"
         cached = ip_cache.get(key)
@@ -873,6 +906,11 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
         if arp_map is None:
             arp_map = _collect_arp_mac_to_ip()
         resolved_ip = _resolve_proxmox_guest_ip(node, g["type"], g["vmid"], g["status"], arp_map=arp_map)
+        if not resolved_ip and g["status"] == "running" and not arp_warmed:
+            _warm_local_arp_cache()
+            arp_warmed = True
+            arp_map = _collect_arp_mac_to_ip()
+            resolved_ip = _resolve_proxmox_guest_ip(node, g["type"], g["vmid"], g["status"], arp_map=arp_map)
         if resolved_ip:
             g["ip_address"] = resolved_ip
             ip_cache[key] = {"ip": resolved_ip, "ts": now_ts}
