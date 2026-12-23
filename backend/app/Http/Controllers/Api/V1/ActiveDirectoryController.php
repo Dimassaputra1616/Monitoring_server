@@ -15,9 +15,14 @@ class ActiveDirectoryController extends Controller
         private readonly ActiveDirectoryService $ad,
     ) {}
 
-    public function overview(): JsonResponse
+    public function overview(Request $request): JsonResponse
     {
-        return response()->json($this->ad->overview());
+        $overview = $this->ad->overview();
+        if ($request->user()?->role === 'admin') {
+            $overview['domain']['enroll_token'] = (string) config('services.ad.enroll_token', '');
+        }
+
+        return response()->json($overview);
     }
 
     public function storeUser(Request $request): JsonResponse

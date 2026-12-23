@@ -53,6 +53,7 @@ services:
       AD_BASE_DN: ${AD_BASE_DN:-DC=corp,DC=local}
       AD_BIND_DN: ${AD_BIND_DN:-CN=Administrator,CN=Users,DC=corp,DC=local}
       AD_BIND_PASSWORD: ${AD_BIND_PASSWORD:-SentinelAD@2026!}
+      AD_ENROLL_TOKEN: ${AD_ENROLL_TOKEN:-sp_enroll_corp_2026}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     command: >

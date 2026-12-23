@@ -53,6 +53,7 @@ return [
         'base_dn' => env('AD_BASE_DN', 'DC=corp,DC=local'),
         'bind_dn' => env('AD_BIND_DN', 'CN=Administrator,CN=Users,DC=corp,DC=local'),
         'bind_password' => env('AD_BIND_PASSWORD', ''),
+        'enroll_token' => env('AD_ENROLL_TOKEN', 'sp_enroll_corp_2026'),
     ],
 
 ];

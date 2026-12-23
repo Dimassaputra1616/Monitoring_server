@@ -168,6 +168,58 @@ class AgentIngestController extends Controller
         return $this->serveAgentFile('sentinelpulse-windows-agent.ps1', 'text/plain; charset=UTF-8');
     }
 
+    public function enrollWindows(Request $request): JsonResponse
+    {
+        $expectedToken = (string) config('services.ad.enroll_token', '');
+        $providedToken = (string) ($request->header('X-Enroll-Token') ?: $request->input('enroll_token', ''));
+
+        if ($expectedToken === '' || ! hash_equals($expectedToken, $providedToken)) {
+            return response()->json(['message' => 'Invalid enrollment token.'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $validated = $request->validate([
+            'hostname' => ['required', 'string', 'max:100'],
+            'ip_address' => ['nullable', 'ip'],
+            'services' => ['nullable', 'array'],
+            'services.*' => ['string', 'max:50'],
+        ]);
+
+        $hostname = trim($validated['hostname']);
+        $keyPair = Server::generateApiKeyPair();
+        $services = ! empty($validated['services'])
+            ? array_values($validated['services'])
+            : ['WinDefend', 'mpssvc', 'Dnscache', 'W32Time'];
+
+        $server = Server::query()->where('hostname', $hostname)->first();
+        if ($server) {
+            $server->update([
+                'name' => $server->name ?: $hostname,
+                'ip_address' => $validated['ip_address'] ?? $server->ip_address,
+                'api_key_hash' => $keyPair['hash'],
+                'api_key_prefix' => $keyPair['prefix'],
+                'monitored_services' => $services,
+            ]);
+        } else {
+            $server = Server::query()->create([
+                'name' => $hostname,
+                'hostname' => $hostname,
+                'ip_address' => $validated['ip_address'] ?? $request->ip(),
+                'api_key_hash' => $keyPair['hash'],
+                'api_key_prefix' => $keyPair['prefix'],
+                'status' => 'offline',
+                'monitored_services' => $services,
+                'allowed_ports' => [],
+                'watched_files' => [],
+            ]);
+        }
+
+        return response()->json([
+            'server_id' => $server->id,
+            'hostname' => $server->hostname,
+            'api_key' => $keyPair['plain'],
+        ], 201);
+    }
+
     private function serveAgentFile(string $filename, string $contentType): Response
     {
         $path = base_path("../agent/{$filename}");

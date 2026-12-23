@@ -405,6 +405,7 @@ export interface ActiveDirectoryOverviewResponse {
     host: string;
     port: number;
     use_tls: boolean;
+    enroll_token?: string;
   };
   summary: {
     users: number;

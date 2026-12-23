@@ -20,6 +20,7 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/agent/script', [AgentIngestController::class, 'agentPythonScript']);
     Route::get('/agent/install.ps1', [AgentIngestController::class, 'windowsInstallScript']);
     Route::get('/agent/windows-script', [AgentIngestController::class, 'agentWindowsScript']);
+    Route::post('/agent/windows/enroll', [AgentIngestController::class, 'enrollWindows'])->middleware('throttle:20,1');
 
     // Agent Telemetry Ingestion (SHA-256 Bearer Key + 5 req/min per server key)
     Route::post('/agent/ingest', [AgentIngestController::class, 'ingest'])

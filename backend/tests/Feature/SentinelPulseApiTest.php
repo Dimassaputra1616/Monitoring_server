@@ -1262,5 +1262,23 @@ class SentinelPulseApiTest extends TestCase
         $this->get('/api/v1/agent/windows-script')
             ->assertOk()
             ->assertSee('Win32_Processor');
+
+        // Auto-enroll endpoint rejects bad token and enrolls with valid token
+        $this->postJson('/api/v1/agent/windows/enroll', [
+            'enroll_token' => 'wrong-token',
+            'hostname' => 'PC-HR-01',
+        ])->assertStatus(401);
+
+        $enrollRes = $this->postJson('/api/v1/agent/windows/enroll', [
+            'enroll_token' => config('services.ad.enroll_token'),
+            'hostname' => 'PC-HR-01',
+            'ip_address' => '10.62.38.99',
+        ])->assertCreated()
+            ->assertJsonStructure(['server_id', 'hostname', 'api_key']);
+
+        $this->assertDatabaseHas('servers', [
+            'hostname' => 'PC-HR-01',
+            'ip_address' => '10.62.38.99',
+        ]);
     }
 }

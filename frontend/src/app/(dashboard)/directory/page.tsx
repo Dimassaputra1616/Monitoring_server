@@ -30,6 +30,7 @@ export default function ActiveDirectoryPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<"users" | "groups" | "computers">("users");
   const [showJoinGuide, setShowJoinGuide] = useState(false);
+  const [copiedDeploy, setCopiedDeploy] = useState(false);
 
   // Create AD User state
   const [showUserForm, setShowUserForm] = useState(false);
@@ -279,10 +280,12 @@ export default function ActiveDirectoryPage() {
         </div>
       )}
 
-      {/* Windows Domain Join Guide */}
+      {/* Windows Domain Join & Silent Auto-Enroll Guide */}
       {showJoinGuide && (
-        <div className="rounded-lg border border-[#d0d5dd] bg-white p-4 text-xs space-y-2">
-          <h2 className="font-semibold text-[#111827]">Cara Join PC Windows ke Domain {domain?.realm}</h2>
+        <div className="rounded-lg border border-[#d0d5dd] bg-white p-4 text-xs space-y-3">
+          <h2 className="font-semibold text-[#111827]">
+            Cara Join PC Windows ke Domain {domain?.realm} &amp; Silent Agent Auto-Deploy
+          </h2>
           <ol className="list-decimal pl-5 space-y-1 text-[#334155]">
             <li>
               Atur <strong>Preferred DNS Server</strong> di adapter jaringan PC Windows ke{" "}
@@ -307,6 +310,32 @@ export default function ActiveDirectoryPage() {
               <code className="rounded bg-[#f3f4f6] px-1.5 py-0.5 font-mono">Administrator</code>) lalu restart PC.
             </li>
           </ol>
+
+          {isAdmin && domain?.enroll_token && (
+            <div className="border-t border-[#e4e7ec] pt-3 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#111827]">
+                  1-Command Silent Auto-Enroll (Semua PC Karyawan / GPO Startup Script)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const origin = typeof window !== "undefined" ? window.location.origin : "";
+                    const cmd = `powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$env:SP_URL='${origin}';$env:SP_ENROLL_TOKEN='${domain.enroll_token}';irm '${origin}/api/v1/agent/install.ps1'|iex"`;
+                    void navigator.clipboard.writeText(cmd);
+                    setCopiedDeploy(true);
+                    setTimeout(() => setCopiedDeploy(false), 2000);
+                  }}
+                  className="rounded border border-[#d0d5dd] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-[#f9fafb]"
+                >
+                  {copiedDeploy ? "Copied!" : "Copy GPO Command"}
+                </button>
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-2.5 font-mono text-[11px] text-[#111827]">
+                {`powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$env:SP_URL='${typeof window !== "undefined" ? window.location.origin : ""}';$env:SP_ENROLL_TOKEN='${domain.enroll_token}';irm '${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/agent/install.ps1'|iex"`}
+              </pre>
+            </div>
+          )}
         </div>
       )}
 
