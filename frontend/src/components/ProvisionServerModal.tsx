@@ -30,6 +30,7 @@ export function ProvisionServerModal({
     server: ServerNode;
     info: ProvisioningInfo;
   } | null>(initialProvisioning);
+  const [osTab, setOsTab] = useState<"linux" | "windows">("linux");
   const [copiedField, setCopiedField] = useState<"key" | "cmd" | null>(null);
 
   useEffect(() => {
@@ -95,7 +96,7 @@ export function ProvisionServerModal({
           <h2 id="provision-modal-title" className="text-sm font-semibold text-[#111827]">
             {provisionResult
               ? `Agent Provisioning — ${provisionResult.server.name}`
-              : "Add Linux Server Node"}
+              : "Add Server / PC Node"}
           </h2>
           <button
             ref={closeBtnRef}
@@ -140,17 +141,50 @@ export function ProvisionServerModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#344054] mb-1.5">
-                One-Liner Install Script (Ubuntu / Debian)
-              </label>
+              <div className="mb-2 flex items-center justify-between">
+                <label className="block text-xs font-medium text-[#344054]">
+                  {osTab === "windows"
+                    ? "Silent Install (Windows 10/11 / Server — PowerShell Admin)"
+                    : "One-Liner Install Script (Ubuntu / Debian)"}
+                </label>
+                <div className="inline-flex rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setOsTab("linux")}
+                    className={`rounded px-2 py-0.5 font-medium ${
+                      osTab === "linux" ? "bg-white text-[#111827] shadow-xs" : "text-[#3f4a5a]"
+                    }`}
+                  >
+                    Linux
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOsTab("windows")}
+                    className={`rounded px-2 py-0.5 font-medium ${
+                      osTab === "windows" ? "bg-white text-[#111827] shadow-xs" : "text-[#3f4a5a]"
+                    }`}
+                  >
+                    Windows (Silent)
+                  </button>
+                </div>
+              </div>
               <div className="rounded-md border border-[#e4e7ec] bg-[#f9fafb] p-3">
                 <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-[#111827]">
-                  {provisionResult.info.install_command}
+                  {osTab === "windows"
+                    ? provisionResult.info.windows_install_command || ""
+                    : provisionResult.info.install_command}
                 </pre>
               </div>
               <button
                 type="button"
-                onClick={() => void handleCopy(provisionResult.info.install_command, "cmd")}
+                onClick={() =>
+                  void handleCopy(
+                    osTab === "windows"
+                      ? provisionResult.info.windows_install_command || ""
+                      : provisionResult.info.install_command,
+                    "cmd"
+                  )
+                }
                 className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-[#e4e7ec] bg-white px-3 py-1.5 text-xs font-medium text-[#344054] hover:bg-[#f9fafb]"
               >
                 {copiedField === "cmd" ? (

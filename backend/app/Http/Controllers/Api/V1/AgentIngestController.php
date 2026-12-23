@@ -157,4 +157,27 @@ class AgentIngestController extends Controller
             'Content-Type' => 'text/x-python; charset=UTF-8',
         ]);
     }
+
+    public function windowsInstallScript(): Response
+    {
+        return $this->serveAgentFile('install-windows.ps1', 'text/plain; charset=UTF-8');
+    }
+
+    public function agentWindowsScript(): Response
+    {
+        return $this->serveAgentFile('sentinelpulse-windows-agent.ps1', 'text/plain; charset=UTF-8');
+    }
+
+    private function serveAgentFile(string $filename, string $contentType): Response
+    {
+        $path = base_path("../agent/{$filename}");
+        if (! is_file($path)) {
+            $path = base_path("agent/{$filename}");
+        }
+        abort_unless(is_file($path), 404, "Agent file {$filename} not found.");
+
+        return response((string) file_get_contents($path), 200, [
+            'Content-Type' => $contentType,
+        ]);
+    }
 }

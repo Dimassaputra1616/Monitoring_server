@@ -18,6 +18,8 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
     Route::get('/agent/install.sh', [AgentIngestController::class, 'installScript']);
     Route::get('/agent/script', [AgentIngestController::class, 'agentPythonScript']);
+    Route::get('/agent/install.ps1', [AgentIngestController::class, 'windowsInstallScript']);
+    Route::get('/agent/windows-script', [AgentIngestController::class, 'agentWindowsScript']);
 
     // Agent Telemetry Ingestion (SHA-256 Bearer Key + 5 req/min per server key)
     Route::post('/agent/ingest', [AgentIngestController::class, 'ingest'])

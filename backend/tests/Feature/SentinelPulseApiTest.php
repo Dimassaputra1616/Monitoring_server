@@ -1238,4 +1238,29 @@ class SentinelPulseApiTest extends TestCase
             ->postJson('/api/v1/ad/users/budi/reset-password', ['password' => 'NewPass@2026!'])
             ->assertOk();
     }
+
+    public function test_windows_silent_agent_installer_and_script_endpoints(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+        $createRes = $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/v1/servers', [
+                'name' => 'pc-finance-01',
+                'monitored_services' => ['WinDefend', 'mpssvc'],
+            ])
+            ->assertCreated();
+
+        $this->assertStringContainsString(
+            '/api/v1/agent/install.ps1',
+            (string) $createRes->json('provisioning.windows_install_command')
+        );
+
+        $this->get('/api/v1/agent/install.ps1')
+            ->assertOk()
+            ->assertSee('Register-ScheduledTask');
+
+        $this->get('/api/v1/agent/windows-script')
+            ->assertOk()
+            ->assertSee('Win32_Processor');
+    }
 }

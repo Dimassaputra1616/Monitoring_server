@@ -341,7 +341,7 @@ class ServerController extends Controller
     }
 
     /**
-     * @return array{api_key: string, api_key_prefix: string, install_command: string}
+     * @return array{api_key: string, api_key_prefix: string, install_command: string, windows_install_command: string}
      */
     private function buildProvisioningInfo(Request $request, Server $server, string $plainKey): array
     {
@@ -358,10 +358,19 @@ class ServerController extends Controller
             $watchCsv,
         );
 
+        $windowsInstallCommand = sprintf(
+            'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$env:SP_URL=\'%s\';$env:SP_KEY=\'%s\';$env:SP_SERVICES=\'%s\';irm \'%s/api/v1/agent/install.ps1\'|iex"',
+            $baseUrl,
+            $plainKey,
+            $servicesCsv,
+            $baseUrl,
+        );
+
         return [
             'api_key' => $plainKey,
             'api_key_prefix' => $server->api_key_prefix,
             'install_command' => $installCommand,
+            'windows_install_command' => $windowsInstallCommand,
         ];
     }
 

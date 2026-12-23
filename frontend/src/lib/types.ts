@@ -131,6 +131,7 @@ export interface ProvisioningInfo {
   api_key: string;
   api_key_prefix: string;
   install_command: string;
+  windows_install_command?: string;
 }
 
 export interface SecurityEventItem {
