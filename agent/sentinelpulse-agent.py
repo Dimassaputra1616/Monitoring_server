@@ -741,9 +741,44 @@ def _parse_qemu_guest_agent_ips(raw: str) -> str | None:
     return None
 
 
-def _resolve_proxmox_guest_ip(node: str, guest_type: str, vmid: int, status: str) -> str | None:
+def _collect_arp_mac_to_ip() -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    if not shutil.which("ip"):
+        return mapping
+    rc, out = run_cmd(["ip", "-4", "neigh", "show"], timeout=2.0)
+    if rc != 0:
+        return mapping
+    for line in out.splitlines():
+        m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})\s+.*?\blladdr\s+([0-9a-fA-F:]{17})\b", line.strip())
+        if not m:
+            continue
+        ip_str, mac_str = m.group(1), m.group(2).lower()
+        if _is_usable_ipv4(ip_str) and mac_str not in mapping:
+            mapping[mac_str] = ip_str
+    return mapping
+
+
+def _extract_mac_from_pve_config(conf_path: Path) -> str | None:
+    if not conf_path.is_file():
+        return None
+    try:
+        text = conf_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    m = re.search(r"(?:^|\n)net\d+:[^\n]*?\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b", text)
+    return m.group(1).lower() if m else None
+
+
+def _resolve_proxmox_guest_ip(
+    node: str,
+    guest_type: str,
+    vmid: int,
+    status: str,
+    arp_map: dict[str, str] | None = None,
+) -> str | None:
     if guest_type == "lxc":
-        conf_ip = _extract_ip_from_pve_config(Path(f"/etc/pve/lxc/{vmid}.conf"))
+        conf_path = Path(f"/etc/pve/lxc/{vmid}.conf")
+        conf_ip = _extract_ip_from_pve_config(conf_path)
         if conf_ip:
             return conf_ip
         if status == "running" and shutil.which("pct"):
@@ -752,8 +787,13 @@ def _resolve_proxmox_guest_ip(node: str, guest_type: str, vmid: int, status: str
                 for token in out.split():
                     if _is_usable_ipv4(token):
                         return token
+        if arp_map:
+            mac = _extract_mac_from_pve_config(conf_path)
+            if mac and mac in arp_map:
+                return arp_map[mac]
         return None
 
+    conf_path = Path(f"/etc/pve/qemu-server/{vmid}.conf")
     if status == "running" and shutil.which("pvesh"):
         rc, out = run_cmd(
             ["pvesh", "get", f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", "--output-format", "json"],
@@ -764,7 +804,15 @@ def _resolve_proxmox_guest_ip(node: str, guest_type: str, vmid: int, status: str
             if ga_ip:
                 return ga_ip
 
-    return _extract_ip_from_pve_config(Path(f"/etc/pve/qemu-server/{vmid}.conf"))
+    conf_ip = _extract_ip_from_pve_config(conf_path)
+    if conf_ip:
+        return conf_ip
+
+    if arp_map:
+        mac = _extract_mac_from_pve_config(conf_path)
+        if mac and mac in arp_map:
+            return arp_map[mac]
+    return None
 
 
 def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
@@ -813,6 +861,7 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
     )
 
     ip_cache_dirty = False
+    arp_map: dict[str, str] | None = None
     for g in guests:
         key = f"{g['type']}-{g['vmid']}"
         cached = ip_cache.get(key)
@@ -821,7 +870,9 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
         if isinstance(cached_ip, str) and _is_usable_ipv4(cached_ip) and (now_ts - cached_ts) < 300:
             g["ip_address"] = cached_ip
             continue
-        resolved_ip = _resolve_proxmox_guest_ip(node, g["type"], g["vmid"], g["status"])
+        if arp_map is None:
+            arp_map = _collect_arp_mac_to_ip()
+        resolved_ip = _resolve_proxmox_guest_ip(node, g["type"], g["vmid"], g["status"], arp_map=arp_map)
         if resolved_ip:
             g["ip_address"] = resolved_ip
             ip_cache[key] = {"ip": resolved_ip, "ts": now_ts}
