@@ -5,11 +5,14 @@ import { Client as SshClient } from "ssh2";
 
 const PUBLIC_PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const NEXT_PORT = Number.parseInt(process.env.NEXT_INTERNAL_PORT || "3001", 10);
-const BACKEND_URL = (
+const rawBackendUrl = (
   process.env.BACKEND_INTERNAL_URL ||
   process.env.NEXT_INTERNAL_API_BASE_URL ||
   "http://backend:8000/api/v1"
 ).replace(/\/$/, "");
+const BACKEND_URL = rawBackendUrl.endsWith("/api/v1")
+  ? rawBackendUrl
+  : `${rawBackendUrl}/api/v1`;
 
 // Start Next.js standalone server on internal port 3001
 const nextProc = spawn(process.execPath, ["server.js"], {
