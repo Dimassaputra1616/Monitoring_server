@@ -695,6 +695,78 @@ def parse_proxmox_guests(
     return guests, next_counters
 
 
+def _is_usable_ipv4(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+        return addr.version == 4 and not addr.is_loopback and not addr.is_link_local and not addr.is_unspecified
+    except ValueError:
+        return False
+
+
+def _extract_ip_from_pve_config(conf_path: Path) -> str | None:
+    if not conf_path.is_file():
+        return None
+    try:
+        text = conf_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for match in re.finditer(r"(?:^|,|\s)ip=(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?", text):
+        candidate = match.group(1)
+        if _is_usable_ipv4(candidate):
+            return candidate
+    return None
+
+
+def _parse_qemu_guest_agent_ips(raw: str) -> str | None:
+    if not raw.strip():
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    ifaces = payload.get("result") if isinstance(payload, dict) else payload
+    if not isinstance(ifaces, list):
+        return None
+    for iface in ifaces:
+        if not isinstance(iface, dict):
+            continue
+        for entry in iface.get("ip-addresses") or []:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("ip-address-type") != "ipv4":
+                continue
+            candidate = str(entry.get("ip-address") or "").strip()
+            if _is_usable_ipv4(candidate):
+                return candidate
+    return None
+
+
+def _resolve_proxmox_guest_ip(node: str, guest_type: str, vmid: int, status: str) -> str | None:
+    if guest_type == "lxc":
+        conf_ip = _extract_ip_from_pve_config(Path(f"/etc/pve/lxc/{vmid}.conf"))
+        if conf_ip:
+            return conf_ip
+        if status == "running" and shutil.which("pct"):
+            rc, out = run_cmd(["pct", "exec", str(vmid), "--", "hostname", "-I"], timeout=1.5)
+            if rc == 0:
+                for token in out.split():
+                    if _is_usable_ipv4(token):
+                        return token
+        return None
+
+    if status == "running" and shutil.which("pvesh"):
+        rc, out = run_cmd(
+            ["pvesh", "get", f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", "--output-format", "json"],
+            timeout=1.5,
+        )
+        if rc == 0:
+            ga_ip = _parse_qemu_guest_agent_ips(out)
+            if ga_ip:
+                return ga_ip
+
+    return _extract_ip_from_pve_config(Path(f"/etc/pve/qemu-server/{vmid}.conf"))
+
+
 def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
     if not shutil.which("pvesh"):
         return []
@@ -707,6 +779,7 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
 
     state_path = Path(state_dir)
     counter_file = state_path / "pve_net_counters.json"
+    ip_cache_file = state_path / "pve_guest_ips.json"
     prev_ts: float | None = None
     prev_counters: dict[str, dict[str, int]] = {}
     if counter_file.is_file():
@@ -720,6 +793,16 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
         except (OSError, ValueError, json.JSONDecodeError):
             pass
 
+    ip_cache: dict[str, dict[str, Any]] = {}
+    if ip_cache_file.is_file():
+        try:
+            with ip_cache_file.open("r", encoding="utf-8") as fh:
+                loaded_ips = json.load(fh)
+                if isinstance(loaded_ips, dict):
+                    ip_cache = loaded_ips
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
     now_ts = time.time()
     dt_sec = (now_ts - prev_ts) if prev_ts and now_ts > prev_ts else None
     guests, next_counters = parse_proxmox_guests(
@@ -729,10 +812,30 @@ def collect_proxmox_guests(state_dir: str) -> list[dict[str, Any]]:
         dt_sec=dt_sec,
     )
 
+    ip_cache_dirty = False
+    for g in guests:
+        key = f"{g['type']}-{g['vmid']}"
+        cached = ip_cache.get(key)
+        cached_ip = cached.get("ip") if isinstance(cached, dict) else None
+        cached_ts = float(cached.get("ts", 0)) if isinstance(cached, dict) else 0.0
+        if isinstance(cached_ip, str) and _is_usable_ipv4(cached_ip) and (now_ts - cached_ts) < 300:
+            g["ip_address"] = cached_ip
+            continue
+        resolved_ip = _resolve_proxmox_guest_ip(node, g["type"], g["vmid"], g["status"])
+        if resolved_ip:
+            g["ip_address"] = resolved_ip
+            ip_cache[key] = {"ip": resolved_ip, "ts": now_ts}
+            ip_cache_dirty = True
+        elif isinstance(cached_ip, str) and _is_usable_ipv4(cached_ip):
+            g["ip_address"] = cached_ip
+
     try:
         state_path.mkdir(parents=True, exist_ok=True)
         with counter_file.open("w", encoding="utf-8") as fh:
             json.dump({"ts": now_ts, "guests": next_counters}, fh)
+        if ip_cache_dirty:
+            with ip_cache_file.open("w", encoding="utf-8") as fh:
+                json.dump(ip_cache, fh)
     except OSError:
         pass
 

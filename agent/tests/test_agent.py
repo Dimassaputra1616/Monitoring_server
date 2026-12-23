@@ -169,6 +169,10 @@ SYN-RECV   0      0      10.0.0.5:443        185.220.101.4:33211
         self.assertEqual(guests[0]["rx_kbps"] if "rx_kbps" in guests[0] else guests[0]["net_rx_kbps"], 8.0)
         self.assertEqual(counters["qemu-101"]["netin"], 100000)
 
+    def test_parse_qemu_guest_agent_ips(self) -> None:
+        raw = '{"result":[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1","ip-address-type":"ipv4"}]},{"name":"eth0","ip-addresses":[{"ip-address":"fe80::1","ip-address-type":"ipv6"},{"ip-address":"10.62.38.220","ip-address-type":"ipv4"}]}]}'
+        self.assertEqual(agent._parse_qemu_guest_agent_ips(raw), "10.62.38.220")
+
 
 if __name__ == "__main__":
     unittest.main()

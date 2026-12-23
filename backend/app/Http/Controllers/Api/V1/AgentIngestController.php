@@ -66,6 +66,7 @@ class AgentIngestController extends Controller
             'proxmox_guests.*.vmid' => ['required_with:proxmox_guests', 'integer', 'min:1'],
             'proxmox_guests.*.type' => ['required_with:proxmox_guests', 'string', 'in:qemu,lxc'],
             'proxmox_guests.*.name' => ['required_with:proxmox_guests', 'string', 'max:100'],
+            'proxmox_guests.*.ip_address' => ['nullable', 'ip'],
             'proxmox_guests.*.status' => ['required_with:proxmox_guests', 'string', 'max:30'],
             'proxmox_guests.*.cpu_usage' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'proxmox_guests.*.ram_usage' => ['nullable', 'numeric', 'min:0', 'max:100'],

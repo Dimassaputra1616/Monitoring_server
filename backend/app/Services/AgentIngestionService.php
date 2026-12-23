@@ -313,8 +313,16 @@ class AgentIngestionService
             $rxKbps = max(0, (float) ($guest['net_rx_kbps'] ?? 0));
             $txKbps = max(0, (float) ($guest['net_tx_kbps'] ?? 0));
 
+            $guestIp = isset($guest['ip_address']) && is_string($guest['ip_address']) && filter_var($guest['ip_address'], FILTER_VALIDATE_IP)
+                ? $guest['ip_address']
+                : null;
+
             $guestServer->name = $name;
-            $guestServer->ip_address = $guestServer->ip_address ?: $hostServer->ip_address;
+            if ($guestIp) {
+                $guestServer->ip_address = $guestIp;
+            } elseif (! $guestServer->ip_address) {
+                $guestServer->ip_address = $hostServer->ip_address;
+            }
             $guestServer->status = match (true) {
                 ! $isRunning => 'offline',
                 $cpu >= 95 || $ram >= 95 => 'critical',
